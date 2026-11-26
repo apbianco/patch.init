@@ -3,12 +3,12 @@
 
 ## util/
 
-- `util.h`: `LOG_{INFO,WARN,ERROR,FATAL}` helper functions. Logging
-  can be entirely disabled by not defining the `LOG_ON` macro
-  (default). `f2a` methods help convert a float to a string for
-  logging, with `FLOAT_PRECISION` digits. Really useful:
-  `LOG_INFO_EVERY_MS` which allows you to print something at an
-  internval in milli-seconds.
+- `util.h`: `LOG_{INFO,WARN,ERROR,FATAL}` helper functions. Logging is
+  enabled by default and can be disabled at build time with `make LOG=0`
+  (which omits `LOG_ON` and removes the USB terminal boot delay). `f2a`
+  methods help convert a float to a string for logging, with
+  `FLOAT_PRECISION` digits. Really useful: `LOG_INFO_EVERY_MS` which
+  allows you to print something at an interval in milli-seconds.
 
   Offers some simplified printing of floating point values (an internal
   ring of static buffers allows multiple `f2a` calls in one statement):

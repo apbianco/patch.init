@@ -12,7 +12,14 @@ CPP_SOURCES ?= $(TARGET).cpp ../util/util.cpp
 SYSTEM_FILES_DIR = $(LIBDAISY_DIR)/core
 include $(SYSTEM_FILES_DIR)/Makefile
 
+# Logging enabled by default; disable with: make LOG=0
+LOG ?= 1
+
+ifeq ($(LOG), 1)
+  CPPFLAGS_LOG = -DLOG_ON
+endif
+
 # Common compilation flags (must be placed after include $(SYSTEM_FILES_DIR)/Makefile
 # so that libDaisy's 'CPPFLAGS = $(CFLAGS)' assignment is not suppressed by GNU Make's override)
-override CPPFLAGS += -I../util -DLOG_ON
+override CPPFLAGS += -I../util $(CPPFLAGS_LOG)
 override CFLAGS   += -Werror

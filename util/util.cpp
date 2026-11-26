@@ -13,12 +13,17 @@ static bool debug_ = false;
 
 void InitHardware(bool debug) {
   hw_.Init();
+#ifdef LOG_ON
   // Wait for the terminal connection
   debug_ = debug;
   if (debug) {
     hw_.StartLog(true);
   }
   LOG_INFO("Hardware started...");
+#else
+  (void)debug;
+  debug_ = false;
+#endif
 }
 
 DaisyPatchSM *GetHardware() {
