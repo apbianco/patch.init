@@ -114,11 +114,10 @@ int main(void) {
         const float avg = loadMeter.GetAvgCpuLoad();
         const float max = loadMeter.GetMaxCpuLoad();
         const float min = loadMeter.GetMinCpuLoad();
-	FB(b1); FB(b2); FB(b3);
 	LOG_INFO("Load max: %s, avg: %s, min: %s",
-		 f2a(max * 100.0f, b1),
-		 f2a(avg * 100.0f, b2),
-		 f2a(min * 100.0f, b3));
+		 f2a(max * 100.0f),
+		 f2a(avg * 100.0f),
+		 f2a(min * 100.0f));
       }
     }
     System::Delay(0);

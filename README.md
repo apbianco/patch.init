@@ -10,20 +10,13 @@
   `LOG_INFO_EVERY_MS` which allows you to print something at an
   internval in milli-seconds.
 
-  Offers some simplified printing of floating point values:
+  Offers some simplified printing of floating point values (an internal
+  ring of static buffers allows multiple `f2a` calls in one statement):
 
   ```
-  float f = 1.2;
-  LOG_INFO("f=%s", f2a(f));
-  ```
-
-  If you need to print several values in one `LOG_*` statement:
-
-  ```
-  FB(b1); FB(b2);
   float f1 = 1.2;
   float f2 = 1.3;
-  LOG_INFO("f1=%s, f2=%s", f2a(f1, b1), f2a(f2, b2));
+  LOG_INFO("f1=%s, f2=%s", f2a(f1), f2a(f2));
   ```
 
 - `knobs.h`: Create individual `Knob` class instances with range

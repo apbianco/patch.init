@@ -136,7 +136,6 @@ private:
 
   void LogDebug(const char *prefix) {
     if (debug_) {
-      FB(b1); FB(b2);
       LOG_INFO(
         "OnOffPushButton: %s: "
 	"state: %s, "
@@ -153,8 +152,8 @@ private:
 	"time_pressed_ms: %s",
 	InternalStateToString(internal_state_),
 	long_press_,
-	f2a(long_press_delay_ms_, b1),
-	f2a(time_pressed_ms_, b2));
+	f2a(long_press_delay_ms_),
+	f2a(time_pressed_ms_));
     }
   }
 

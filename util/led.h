@@ -74,12 +74,11 @@ public:
   }
 
   void Print() {
-    FB(b1); FB(b2); FB(b3);
     LOG_INFO("LED: current_voltage_: %s, memorized_current_voltage_: %s, "
 	     "v_max_: %s, last_transition_time_: %d",
-	     f2a(current_voltage_, b1),
-	     f2a(memorized_current_voltage_, b2),
-	     f2a(v_max_, b3), last_transition_time_);
+	     f2a(current_voltage_),
+	     f2a(memorized_current_voltage_),
+	     f2a(v_max_), last_transition_time_);
   }
   
  private:

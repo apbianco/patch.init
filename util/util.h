@@ -14,8 +14,6 @@ using namespace patch_sm;
 
 // Precision used to print floats
 #define FLOAT_PRECISION 5
-// Declare a standard buffer to print floats
-#define FB(X) char X[128]
 
 // Hardware initialization with the choice of issuing debug
 // statements. Once initialize, the hardware is accessible via

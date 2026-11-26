@@ -324,12 +324,11 @@ class CVRecorder {
       return;
     }
     for (uint32_t i = 0; i < 20; i += 4) {
-      FB(b1); FB(b2); FB(b3); FB(b4);
       LOG_INFO("%02d: %s | %02d: %s | %02d: %s | %02d: %s",
-	       i+0, f2a(cv_samples_[i+0], b1),
-	       i+1, f2a(cv_samples_[i+1], b2),
-	       i+2, f2a(cv_samples_[i+2], b3),
-	       i+3, f2a(cv_samples_[i+3], b4));
+	       i+0, f2a(cv_samples_[i+0]),
+	       i+1, f2a(cv_samples_[i+1]),
+	       i+2, f2a(cv_samples_[i+2]),
+	       i+3, f2a(cv_samples_[i+3]));
     }
   }
 

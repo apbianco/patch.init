@@ -98,10 +98,9 @@ public:
   }
 
   virtual void Print() {
-    FB(b1); FB(b2);
     float r = GetRawValue();
     LOG_INFO("CV_%d: raw=%s, cal=%s, scaled=%d",
-	     cv_index_+1, f2a(r, b1), f2a(last_, b2),
+	     cv_index_+1, f2a(r), f2a(last_),
 	     static_cast<int>(last_ * factor_));
   }
 
