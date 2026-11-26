@@ -26,7 +26,13 @@ DaisyPatchSM *GetHardware() {
 }
 
 char *f2a(float f) {
-  static char buffer[128];
+  constexpr size_t kNumBuffers = 5;
+  constexpr size_t kBufferSize = 128;
+  static char buffers[kNumBuffers][kBufferSize];
+  static size_t buf_idx = 0;
+
+  char *buffer = buffers[buf_idx];
+  buf_idx = (buf_idx + 1) % kNumBuffers;
   return f2a(f, buffer);
 }
 

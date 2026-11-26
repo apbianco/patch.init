@@ -23,11 +23,12 @@ using namespace patch_sm;
 void InitHardware(bool debug);
 DaisyPatchSM *GetHardware();
 
-// Format a float to a static buffer and return the address of that
-// buffer. The buffer is not duplicated so if you use this function
-// twice on a LOG_* invocation for instance, the result is undefined.
+// Format a float using an internal ring of 5 static buffers (128 bytes each).
+// Up to 5 f2a() calls can be safely used in a single LOG_* / printf invocation
+// without overwriting each other or needing explicit scratch buffers.
 char *f2a(float f);
-// Same thing into a declared buffer.
+// Explicit buffer overload (kept for backward compatibility or when callers
+// want dedicated long-lived buffers).
 char *f2a(float f, char buffer[128]);
   
 // Right now, this can't be moved into the C++ file, the template
