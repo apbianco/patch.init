@@ -1,0 +1,18 @@
+# --- patch.init / common.mk ---
+
+# Allow overriding library paths via environment variables or command-line args.
+# Defaults to the existing relative location if unset.
+LIBDAISY_DIR ?= ../../../DaisyExamples/libDaisy
+DAISYSP_DIR  ?= ../../../DaisyExamples/DaisySP
+
+# Default source list: the target's .cpp file + the shared util.cpp
+CPP_SOURCES ?= $(TARGET).cpp ../util/util.cpp
+
+# Include the core libDaisy build rules
+SYSTEM_FILES_DIR = $(LIBDAISY_DIR)/core
+include $(SYSTEM_FILES_DIR)/Makefile
+
+# Common compilation flags (must be placed after include $(SYSTEM_FILES_DIR)/Makefile
+# so that libDaisy's 'CPPFLAGS = $(CFLAGS)' assignment is not suppressed by GNU Make's override)
+override CPPFLAGS += -I../util -DLOG_ON
+override CFLAGS   += -Werror
