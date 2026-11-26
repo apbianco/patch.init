@@ -62,15 +62,24 @@ int main(void) {
   while(true) {
     OnOffPushButton::State button_state;
     auto state = global_state.GetState();
+    // Read all knobs and adjust playback parameters.
     global_cvrecorder.ReadKnobsAdjustParameters(state);
     switch (state) {
+    // In playback mode, a long press gets you into waiting for a
+    // simple press to start recording. A simple press forces the
+    // sample to play again from the begining. (FIXME: TEST THAT)
     case State::StateValue::PLAYBACK:
       if (button.GetStateIfChanged(&button_state)) {
 	if (button_state.long_press) {
 	  global_state.AdvanceTo(State::StateValue::RECORD_WAITING_PRESS);
+	} else {
+	  global_cvrecorder.ForceResetAndForcePlay();
 	}
       }
       break;
+    // When waiting for the indication that recording should start:
+    // 1- A long press gets you back to playback mode
+    // 2- A simple press starts the recording
     case State::StateValue::RECORD_WAITING_PRESS:
       led.Alternate();
       if (button.GetStateIfChanged(&button_state)) {
@@ -83,6 +92,8 @@ int main(void) {
 	}
       }
       break;
+    // When recording, a simple button press gets you back
+    // to playback mode.
     case State::StateValue::RECORDING:
       if (button.GetStateIfChanged(&button_state)) {
 	global_state.AdvanceTo(State::StateValue::PLAYBACK);
