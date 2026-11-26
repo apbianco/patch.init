@@ -329,7 +329,7 @@ class CVRecorder {
 	       i+0, f2a(cv_samples_[i+0], b1),
 	       i+1, f2a(cv_samples_[i+1], b2),
 	       i+2, f2a(cv_samples_[i+2], b3),
-	       i+3, f2a(cv_samples_[i+4], b4));
+	       i+3, f2a(cv_samples_[i+3], b4));
     }
   }
 
