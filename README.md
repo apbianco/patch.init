@@ -120,9 +120,9 @@ a CV using knob #1 and then replay it, adjusting its amplitude with
 knob #2 and speed/direction of the replay with knob #4.
 
 It's been fully tested and works. As usualy, make sure to build with
-`make LOG=0` otherwise you'll have to connect to the tty for the
+`make LOG=0` otherwise you'll have to connect to the TTY for the
 program to be able to print out and run (when `LOG=1`, the program
-prints its current state and state transitions.
+prints its current state and state transitions.)
 
 - Turn it on, the faceplate LED will flash three times to indicate the
   system is ready.
