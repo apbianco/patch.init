@@ -1,23 +1,23 @@
 // VSTrig: Converts Eurorack V-Trig (+5V active) to Moog-style S-Trig (0V active).
 //
 // Hardware mapping on patch.Init():
-//   - Input:  Gate In 1 (DaisyPatchSM::B10 by default, configurable)
-//   - Output: Gate Out 1 (DaisyPatchSM::B5 by default, configurable)
+//   - Input:  Gate In 1 (GATE_IN_1 / B10 by default, configurable)
+//   - Output: Gate Out 1 (GATE_OUT_1 / B5 by default, configurable)
 //
 // Constructor parameters:
-//   - in_pin: input pin (defaults to Gate In 1 / B10)
-//   - out_pin: output pin (defaults to Gate Out 1 / B5)
+//   - in_pin: input pin (defaults to GATE_IN_1)
+//   - out_pin: output pin (defaults to GATE_OUT_1)
 //   - low_state_time_ms: pulse duration in ms (-1 for gate mode, default)
 //
 // Usage examples:
 //   - Default (Gate In 1 -> Gate Out 1, gate mode):
 //       VSTrig trig;
 //   - Gate In 2 -> Gate Out 1:
-//       VSTrig trig(DaisyPatchSM::B9);
+//       VSTrig trig(GATE_IN_2);
 //   - Gate In 2 -> Gate Out 2:
-//       VSTrig trig(DaisyPatchSM::B9, DaisyPatchSM::B6);
+//       VSTrig trig(GATE_IN_2, GATE_OUT_2);
 //   - Gate In 1 -> Gate Out 1 with 10ms fixed pulse:
-//       VSTrig trig(DaisyPatchSM::B10, DaisyPatchSM::B5, 10);
+//       VSTrig trig(GATE_IN_1, GATE_OUT_1, 10);
 //
 // Modes:
 //   - Gate Mode (default, low_state_time_ms = -1):
@@ -33,14 +33,15 @@
 #include <daisy.h>
 
 #include "hid/gatein.h"
+#include "util.h"
 
 using namespace daisy;
 using namespace patch_sm;
 
 class VSTrig {
  public:
-  VSTrig(Pin in_pin = DaisyPatchSM::B10,
-         Pin out_pin = DaisyPatchSM::B5,
+  VSTrig(Pin in_pin = GATE_IN_1,
+         Pin out_pin = GATE_OUT_1,
          int32_t low_state_time_ms = -1):
     in_pin_(in_pin),
     out_pin_(out_pin),

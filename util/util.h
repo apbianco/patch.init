@@ -12,6 +12,15 @@
 using namespace daisy;
 using namespace patch_sm;
 
+// patch.Init() Hardware Pin Mappings
+constexpr Pin GATE_IN_1  = DaisyPatchSM::B10;
+constexpr Pin GATE_IN_2  = DaisyPatchSM::B9;
+constexpr Pin GATE_OUT_1 = DaisyPatchSM::B5;
+constexpr Pin GATE_OUT_2 = DaisyPatchSM::B6;
+
+constexpr Pin PUSH_BUTTON   = DaisyPatchSM::B7;
+constexpr Pin TOGGLE_SWITCH = DaisyPatchSM::B8;
+
 // Precision used to print floats
 #define FLOAT_PRECISION 5
 

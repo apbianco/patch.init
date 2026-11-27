@@ -5,6 +5,7 @@
 #include <daisy.h>
 
 #include "hid/gatein.h"
+#include "util.h"
 
 class Gate_ {
  public:
@@ -70,7 +71,7 @@ class InGate : public Gate_ {
   InGate(int gate_index): Gate_(gate_index) {}
 
   void Init() {
-    gate_.Init(gate_index_ == 1 ? DaisyPatchSM::B10 : DaisyPatchSM::B9, true);
+    gate_.Init(gate_index_ == 1 ? GATE_IN_1 : GATE_IN_2, true);
     GetState();
     initialized_ = true;
   }
@@ -114,7 +115,7 @@ class OutGate : public Gate_ {
     pulse_length_ms_(5), pulse_rest_ms_(1) {}
 
   void Init() {
-    Pin pin = (gate_index_ == 1 ? DaisyPatchSM::B5 : DaisyPatchSM::B6);
+    Pin pin = (gate_index_ == 1 ? GATE_OUT_1 : GATE_OUT_2);
     gate_.Init(pin, GPIO::Mode::OUTPUT, GPIO::Pull::NOPULL);
     SetState(OFF);
     initialized_ = true;

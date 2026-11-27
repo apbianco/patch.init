@@ -16,7 +16,7 @@ class ToggleSwitch {
   ToggleSwitch() = default;
 
   void Init() {
-    s_.Init(GetHardware()->B8);
+    s_.Init(TOGGLE_SWITCH);
     GetState();
   }
 

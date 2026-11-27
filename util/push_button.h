@@ -29,7 +29,7 @@ public:
     long_press_(false),
     long_press_delay_ms_(1000.0), time_pressed_ms_(0.0),
     led_(nullptr), debug_(false) {
-    switch_.Init(GetHardware()->B7);
+    switch_.Init(PUSH_BUTTON);
   }
 
   void SetLED(LED *led) {
