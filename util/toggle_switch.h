@@ -1,3 +1,8 @@
+// Onboard 2-position toggle switch handler for patch.Init() (TOGGLE_SWITCH / B8).
+//
+// Provides debounced position sensing (UP or DOWN) with state change
+// reporting and debug logging.
+
 #ifndef TOGGLE_SWITCH_H
 #define TOGGLE_SWITCH_H
 

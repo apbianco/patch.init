@@ -1,3 +1,12 @@
+// Digital gate input and output handlers for patch.Init().
+//
+// InGate: Reads Eurorack gate signals on GATE_IN_1 (B10) or GATE_IN_2 (B9),
+// tracks state transitions (ON/OFF), and detects gate edge changes.
+//
+// OutGate: Drives gate outputs on GATE_OUT_1 (B5) or GATE_OUT_2 (B6).
+// Supports manual state switching (On/Off), non-blocking timed pulses
+// (ArmPulse/UpdatePulse), and square wave toggling (Alternate).
+
 #ifndef GATE_H
 #define GATE_H
 

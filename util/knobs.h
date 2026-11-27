@@ -1,3 +1,11 @@
+// Potentiometer (knob) handling for the four patch.Init() knobs.
+//
+// Knob specializes CV_ with dual-segment piecewise linear calibration
+// mapping physical rotation (CCW, center, CW) to normalized [0.0, 1.0] output.
+//
+// Factory helpers CreateKnob1() through CreateKnob4() provide pre-calibrated
+// instances for the four onboard potentiometers.
+
 #ifndef KNOBS_H
 #define KNOBS_H
 

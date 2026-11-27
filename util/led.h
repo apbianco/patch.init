@@ -1,3 +1,13 @@
+// Control of the onboard patch.Init() faceplate LED (CV_OUT_2 / C1).
+//
+// Uses a Transcaler to map an input range (default 0.0V to 5.0V) to the
+// LED's active illumination range (1.50V to 2.83V) for perceptually linear
+// brightness control.
+//
+// Provides state memorization (MemorizeVoltage / RestoreMemorizedVoltage)
+// to allow sharing the LED between continuous monitoring and temporary
+// blink/flash status indications.
+
 #ifndef LED_H
 #define LED_H
 

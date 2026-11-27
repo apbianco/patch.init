@@ -1,8 +1,10 @@
-// Utility functions to:
+// Core utilities for patch.Init():
 //
-// - Initialize the hardware and access the hardware global variable
-// - Convert float string
-// - Log info, warning or error (conditionally compiled)
+// - Hardware initialization (InitHardware) and global accessor (GetHardware)
+// - Hardware pin mapping constants (GATE_IN_1/2, GATE_OUT_1/2, PUSH_BUTTON, TOGGLE_SWITCH)
+// - Floating point formatting ring buffer (f2a) for multi-value logging statements
+// - Macro-free templated logging (LOG_INFO, LOG_WARN, LOG_ERROR, LOG_FATAL, LOG_INFO_EVERY_MS)
+//   conditionally compiled via LOG_ON (or build option make LOG=0)
 
 #ifndef UTIL_H
 #define UTIL_H

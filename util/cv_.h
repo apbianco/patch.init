@@ -1,3 +1,11 @@
+// Base class for sampled analog inputs (potentiometers and CV input jacks).
+//
+// Operations supported on CV_ inputs:
+// - Dual-segment piecewise linear calibration (Transcaler l1_, l2_)
+// - Change detection with configurable sensitivity and integer scaling
+// - Raw and calibrated ADC sampling
+// - Calibration debugging and value logging via f2a()
+
 #ifndef CV__H
 #define CV__H
 

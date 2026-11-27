@@ -1,3 +1,11 @@
+// Momentary push button handler for patch.Init() (PUSH_BUTTON / B7).
+//
+// Features:
+// - Debounced button reading via Daisy hid/switch
+// - State tracking: detects short presses vs. long presses (>1 second)
+// - Optional LED association: automatically flashes the LED during
+//   long-press recognition and restores prior LED state on release
+
 #ifndef PUSH_BUTTON_H
 #define PUSH_BUTTON_H
 

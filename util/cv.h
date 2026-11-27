@@ -1,3 +1,12 @@
+// Control Voltage (CV) input and output handling for patch.Init().
+//
+// CVIn: Reads and linearizes Eurorack CV inputs (-5.0V to +5.0V) using
+// dual-segment piecewise linear calibration (LinearCalibrationValues).
+// Factory helpers CreateCVIn1() through CreateCVIn4() provide calibrated
+// instances for the four external CV inputs.
+//
+// CVOut: Drives the CV Out 1 DAC channel with offset/scale compensation.
+
 #ifndef CONTROL_VOLTAGE_H
 #define CONTROL_VOLTAGE_H
 
