@@ -1,14 +1,28 @@
 # patch.init
- Electrosmith's patch.Init() projects
+Electrosmith's patch.Init() projects.
+
+Builds against **`libDaisy` v9.0.0** and **`DaisySP`**.
+
+### Building
+
+A root `Makefile` orchestrates building all subprojects:
+```bash
+make all        # Build all projects
+make clean      # Clean all projects
+make LOG=0      # Build with USB logging disabled (omits boot delay on
+                # standalone Eurorack power)
+```
 
 ## util/
 
-- `util.h`: `LOG_{INFO,WARN,ERROR,FATAL}` helper functions. Logging is
-  enabled by default and can be disabled at build time with `make LOG=0`
-  (which omits `LOG_ON` and removes the USB terminal boot delay). `f2a`
-  methods help convert a float to a string for logging, with
-  `FLOAT_PRECISION` digits. Really useful: `LOG_INFO_EVERY_MS` which
-  allows you to print something at an interval in milli-seconds.
+- `util.h`: `LOG_{INFO,WARN,ERROR,FATAL}` helper functions and
+  hardware pin constants (`GATE_IN_1`/`2`, `GATE_OUT_1`/`2`,
+  `PUSH_BUTTON`, `TOGGLE_SWITCH`).  Logging is enabled by default and
+  can be disabled at build time with `make LOG=0` (which omits
+  `LOG_ON` and removes the USB terminal boot delay). `f2a` methods
+  help convert a float to a string for logging, with `FLOAT_PRECISION`
+  digits. Really useful: `LOG_INFO_EVERY_MS` which allows you to print
+  something at an interval in milli-seconds.
 
   Offers some simplified printing of floating point values (an internal
   ring of static buffers allows multiple `f2a` calls in one statement):
@@ -18,6 +32,16 @@
   float f2 = 1.3;
   LOG_INFO("f1=%s, f2=%s", f2a(f1), f2a(f2));
   ```
+
+- `gate.h`: `InGate` and `OutGate` classes wrapping `daisy::GPIO` and
+  `daisy::Pin` for Gate In 1/2 and Gate Out 1/2. Supports state
+  detection, configurable pulse generation (`ArmPulse`,
+  `UpdatePulse`), and square wave toggling.
+
+- `vstrig.h`: Converts Eurorack V-Trig (+5V active) to Moog-style
+  S-Trig (0V active) with gate pass-through and fixed-pulse duration
+  modes.  Constructor pins default to `GATE_IN_1` and `GATE_OUT_1`,
+  fully configurable.
 
 - `knobs.h`: Create individual `Knob` class instances with range
    compentation. `PrintIfChange` and methods allow you to obtain a
@@ -69,11 +93,36 @@ occurs (when a knob was turned.)
 
 Map the state of the faceplate LED to the push button
 
+## Gate/
+
+Demonstrate `InGate` and `OutGate` usage by arming a 20ms pulse on
+Gate Out 1 whenever a gate signal is detected on Gate In 1.
+
+## ToggleSwitch/
+
+Monitor and log the position (UP/DOWN) of the onboard 2-position
+toggle switch.
+
+## TuringMachine/
+
+Shift-register based semi-random looping CV generator. (WIP - not
+working)
+
+## VSTrig/
+
+Real-time Eurorack V-Trig (+5V) to Moog-style S-Trig (0V) active
+converter with pulse or gate pass-through mode. (Needs real testing)
+
 ## CVRecorder/
 
 My first patch.Init() application: a control voltage recorder. Record
 a CV using knob #1 and then replay it, adjusting its amplitude with
 knob #2 and speed/direction of the replay with knob #4.
+
+It's been fully tested and works. As usualy, make sure to build with
+`make LOG=0` otherwise you'll have to connect to the tty for the
+program to be able to print out and run (when `LOG=1`, the program
+prints its current state and state transitions.
 
 - Turn it on, the faceplate LED will flash three times to indicate the
   system is ready.
@@ -104,8 +153,3 @@ knob #2 and speed/direction of the replay with knob #4.
 Left TODO:
 
 - Use CV to supplement the knobs
-
-
-
-
-
