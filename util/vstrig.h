@@ -1,8 +1,23 @@
 // VSTrig: Converts Eurorack V-Trig (+5V active) to Moog-style S-Trig (0V active).
 //
 // Hardware mapping on patch.Init():
-//   - Input:  Gate In 2 (Pin B9 by default, configurable)
-//   - Output: Gate Out 2 (Pin B6 by default, configurable)
+//   - Input:  Gate In 1 (DaisyPatchSM::B10 by default, configurable)
+//   - Output: Gate Out 1 (DaisyPatchSM::B5 by default, configurable)
+//
+// Constructor parameters:
+//   - in_pin: input pin (defaults to Gate In 1 / B10)
+//   - out_pin: output pin (defaults to Gate Out 1 / B5)
+//   - low_state_time_ms: pulse duration in ms (-1 for gate mode, default)
+//
+// Usage examples:
+//   - Default (Gate In 1 -> Gate Out 1, gate mode):
+//       VSTrig trig;
+//   - Gate In 2 -> Gate Out 1:
+//       VSTrig trig(DaisyPatchSM::B9);
+//   - Gate In 2 -> Gate Out 2:
+//       VSTrig trig(DaisyPatchSM::B9, DaisyPatchSM::B6);
+//   - Gate In 1 -> Gate Out 1 with 10ms fixed pulse:
+//       VSTrig trig(DaisyPatchSM::B10, DaisyPatchSM::B5, 10);
 //
 // Modes:
 //   - Gate Mode (default, low_state_time_ms = -1):
@@ -24,12 +39,12 @@ using namespace patch_sm;
 
 class VSTrig {
  public:
-  VSTrig(int32_t low_state_time_ms = -1,
-         Pin in_pin = DaisyPatchSM::B9,
-         Pin out_pin = DaisyPatchSM::B6):
-    low_state_time_ms_(low_state_time_ms),
+  VSTrig(Pin in_pin = DaisyPatchSM::B10,
+         Pin out_pin = DaisyPatchSM::B5,
+         int32_t low_state_time_ms = -1):
     in_pin_(in_pin),
     out_pin_(out_pin),
+    low_state_time_ms_(low_state_time_ms),
     low_state_time_start_ms_(0.0f),
     v_trigger_state_(VD),
     s_trigger_state_(SU),
@@ -127,9 +142,9 @@ class VSTrig {
     return "???";
   }
 
-  int32_t low_state_time_ms_;
   Pin in_pin_;
   Pin out_pin_;
+  int32_t low_state_time_ms_;
   float low_state_time_start_ms_;
   
   State v_trigger_state_;
