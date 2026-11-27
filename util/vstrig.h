@@ -1,3 +1,16 @@
+// VSTrig: Converts Eurorack V-Trig (+5V active) to Moog-style S-Trig (0V active).
+//
+// Hardware mapping on patch.Init():
+//   - Input:  Gate In 2 (Pin B9 by default, configurable)
+//   - Output: Gate Out 2 (Pin B6 by default, configurable)
+//
+// Modes:
+//   - Gate Mode (default, low_state_time_ms = -1):
+//     Output stays active (LOW) for the full duration of the input gate (HIGH).
+//   - Pulse Mode (low_state_time_ms > 0):
+//     Output produces an active-low pulse of fixed duration (in ms), even if
+//     the incoming V-Trig signal remains held high.
+
 #ifndef VSTRIG_H
 #define VSTRIG_H
 
@@ -11,25 +24,26 @@ using namespace patch_sm;
 
 class VSTrig {
  public:
-  VSTrig(int32_t low_state_time_ms=-1):
+  VSTrig(int32_t low_state_time_ms = -1,
+         Pin in_pin = DaisyPatchSM::B9,
+         Pin out_pin = DaisyPatchSM::B6):
     low_state_time_ms_(low_state_time_ms),
+    in_pin_(in_pin),
+    out_pin_(out_pin),
     low_state_time_start_ms_(0.0f),
     v_trigger_state_(VD),
     s_trigger_state_(SU),
     debug_(false) {}
 
   void Init() {
-    v_trigger_.Init((dsy_gpio_pin *)&DaisyPatchSM::B9, true);
-    s_trigger_.mode = DSY_GPIO_MODE_OUTPUT_PP;
-    s_trigger_.pull = DSY_GPIO_NOPULL;
-    s_trigger_.pin = DaisyPatchSM::B6;
-    dsy_gpio_init(&s_trigger_);
-    dsy_gpio_write(&s_trigger_, s_trigger_state_);
+    v_trigger_.Init(in_pin_, true);
+    s_trigger_.Init(out_pin_, GPIO::Mode::OUTPUT, GPIO::Pull::NOPULL);
+    s_trigger_.Write(s_trigger_state_ == SU);
   }
 
   void Print() {
     if (debug_) {
-      LOG_INFO_EVERY_MS(20, "v_trigger: %s, s_tringger: %s",
+      LOG_INFO_EVERY_MS(20, "v_trigger: %s, s_trigger: %s",
 			StateToString(v_trigger_state_),
 			StateToString(s_trigger_state_));
     }
@@ -45,12 +59,12 @@ class VSTrig {
     case VD:
       break;
     case SD:
-      dsy_gpio_write(&s_trigger_, false);
+      s_trigger_.Write(false);
       break;
     case VU:
       break;
     case SU:
-      dsy_gpio_write(&s_trigger_, true);
+      s_trigger_.Write(true);
       break;
     }
   }
@@ -114,13 +128,15 @@ class VSTrig {
   }
 
   int32_t low_state_time_ms_;
+  Pin in_pin_;
+  Pin out_pin_;
   float low_state_time_start_ms_;
   
   State v_trigger_state_;
   State s_trigger_state_;
 
   GateIn v_trigger_;
-  dsy_gpio s_trigger_;
+  GPIO s_trigger_;
   bool debug_;
 };
 

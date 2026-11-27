@@ -22,4 +22,4 @@ endif
 # Common compilation flags (must be placed after include $(SYSTEM_FILES_DIR)/Makefile
 # so that libDaisy's 'CPPFLAGS = $(CFLAGS)' assignment is not suppressed by GNU Make's override)
 override CPPFLAGS += -I../util $(CPPFLAGS_LOG)
-override CFLAGS   += -Werror
+override CFLAGS   += -Werror -Wno-error=attributes

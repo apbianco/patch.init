@@ -70,9 +70,7 @@ class InGate : public Gate_ {
   InGate(int gate_index): Gate_(gate_index) {}
 
   void Init() {
-    gate_.Init(gate_index_ == 1 ? 
-	       (dsy_gpio_pin *)&DaisyPatchSM::B10 : 
-	       (dsy_gpio_pin *)&DaisyPatchSM::B9, true);
+    gate_.Init(gate_index_ == 1 ? DaisyPatchSM::B10 : DaisyPatchSM::B9, true);
     GetState();
     initialized_ = true;
   }
@@ -116,14 +114,8 @@ class OutGate : public Gate_ {
     pulse_length_ms_(5), pulse_rest_ms_(1) {}
 
   void Init() {
-    gate_.mode = DSY_GPIO_MODE_OUTPUT_PP;
-    gate_.pull = DSY_GPIO_NOPULL;
-    // FIXME: This should be fixed with
-    // https://github.com/electro-smith/libDaisy/pull/558 being pulled
-    // in.
-    gate_.pin = (gate_index_ == 1 ?
-		 DaisyPatchSM::B6 : DaisyPatchSM::B5);
-    dsy_gpio_init(&gate_);
+    Pin pin = (gate_index_ == 1 ? DaisyPatchSM::B5 : DaisyPatchSM::B6);
+    gate_.Init(pin, GPIO::Mode::OUTPUT, GPIO::Pull::NOPULL);
     SetState(OFF);
     initialized_ = true;
   }
@@ -143,7 +135,7 @@ class OutGate : public Gate_ {
       return;
     }
     if (state_ != state) {
-      dsy_gpio_write(&gate_, state == ON ? true : false);
+      gate_.Write(state == ON);
       AdjustInternalState(state);
     }
   }
@@ -217,7 +209,7 @@ private:
     return "???";
   }
 
-  dsy_gpio gate_;
+  GPIO gate_;
   PulseState pulse_state_;
   uint32_t pulse_length_ms_;
   uint32_t pulse_rest_ms_;
