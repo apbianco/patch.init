@@ -2,6 +2,7 @@
 //
 // - Hardware initialization (InitHardware) and global accessor (GetHardware)
 // - Hardware pin mapping constants (GATE_IN_1/2, GATE_OUT_1/2, PUSH_BUTTON, TOGGLE_SWITCH)
+// - Hardware analog channel mapping constants (KNOB_1..4, CV_IN_1..4)
 // - Floating point formatting ring buffer (f2a) for multi-value logging statements
 // - Macro-free templated logging (LOG_INFO, LOG_WARN, LOG_ERROR, LOG_FATAL, LOG_INFO_EVERY_MS)
 //   conditionally compiled via LOG_ON (or build option make LOG=0)
@@ -22,6 +23,19 @@ constexpr Pin GATE_OUT_2 = DaisyPatchSM::B6;
 
 constexpr Pin PUSH_BUTTON   = DaisyPatchSM::B7;
 constexpr Pin TOGGLE_SWITCH = DaisyPatchSM::B8;
+
+// patch.Init() Hardware Analog Channel Mappings
+// On the Daisy Patch SM, channels 0-3 correspond to the 4 potentiometers,
+// and channels 4-7 correspond to the 4 front-panel CV input jacks.
+constexpr int KNOB_1 = patch_sm::CV_1; // Index 0 (Pin C5)
+constexpr int KNOB_2 = patch_sm::CV_2; // Index 1 (Pin C4)
+constexpr int KNOB_3 = patch_sm::CV_3; // Index 2 (Pin C3)
+constexpr int KNOB_4 = patch_sm::CV_4; // Index 3 (Pin C2)
+
+constexpr int CV_IN_1 = patch_sm::CV_5; // Index 4 (CV In 1 Jack)
+constexpr int CV_IN_2 = patch_sm::CV_6; // Index 5 (CV In 2 Jack)
+constexpr int CV_IN_3 = patch_sm::CV_7; // Index 6 (CV In 3 Jack)
+constexpr int CV_IN_4 = patch_sm::CV_8; // Index 7 (CV In 4 Jack)
 
 // Precision used to print floats
 #define FLOAT_PRECISION 5
