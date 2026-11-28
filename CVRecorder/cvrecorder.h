@@ -79,14 +79,19 @@ float DSY_SDRAM_BSS *cv_samples_ = nullptr;
 // speed and amplification levels.
 class CVRecorder {
  public:
- CVRecorder(uint32_t seconds=2, uint32_t sample_rate=48000) :
-  sample_rate_(sample_rate),
+  // Noise threshold (in Volts) on CV Input #1 below which the input is considered
+  // unpatched/inactive and manual knob control applies.
+  static constexpr float kCvNoiseThreshold = 0.05f;
+
+  CVRecorder(uint32_t seconds=2, uint32_t sample_rate=48000) :
+    sample_rate_(sample_rate),
     buffer_size_(sample_rate * seconds),
     record_index_(0),
     play_index_increment_(1), first_sample_to_play_(0), recorded_length_(0),
     amplitude_(1.0f), crossed_(false), dont_play_(false),
     recording_knob_(CreateKnob1()), amplitude_knob_(CreateKnob2()),
     scrub_knob_(CreateKnob3()), speed_knob_(CreateKnob4()),
+    cv_in1_(CreateCVIn1()),
     speed_backward_(Transcaler(0.0f, 0.5f, -9.0f, -1.0f)),
     speed_forward_(Transcaler(0.5f, 1.0f, 1.0f, 9.0f)),
     cv_out_(CVOut(Transcaler(0.0f, 1.0f, 0.0f, 5.0f))) {}
@@ -127,6 +132,7 @@ class CVRecorder {
   void SetDebug() {
     debug_ = true;
     trigger_.SetDebug();
+    cv_in1_.SetDebug();
   }
 
   ~CVRecorder() {
@@ -225,14 +231,51 @@ class CVRecorder {
   //   indicating that we went over or under the circular buffer
   //   capacity.
   void ReadKnobsAdjustParameters(State::StateValue current_state) {
-    float amplitude;
     bool changed = false;
     bool play_index_increment_changed = false;
-    // If the amplitude knob has changed, use its value as a multiplier
-    if (amplitude_knob_.GetCalibratedValueAndIndicateChange(&amplitude)) {
-      amplitude_ = amplitude;
+
+    // Amplitude calculation:
+    // When CV Input #1 is active (above noise threshold):
+    //   - Knob at 0.0: CV Input #1 controls 100% of the gain.
+    //   - Knob at 1.0: CV Input #1 controls nothing (0% influence, manual full gain).
+    //   - Blend: effective_amplitude = (1.0f - knob) * cv_norm + knob
+    // When CV Input #1 is below noise threshold (unpatched/idle):
+    //   - Manual knob control: effective_amplitude = knob
+    float knob_val;
+    bool knob_changed = amplitude_knob_.GetCalibratedValueAndIndicateChange(&knob_val);
+    if (knob_val < 0.0f) {
+      knob_val = 0.0f;
+    } else if (knob_val > 1.0f) {
+      knob_val = 1.0f;
+    }
+
+    float cv1_volts = cv_in1_.GetCalibratedValue();
+    float new_amplitude;
+    if (cv1_volts > kCvNoiseThreshold) {
+      float cv_norm = cv1_volts / 5.0f;
+      if (cv_norm < 0.0f) {
+        cv_norm = 0.0f;
+      } else if (cv_norm > 1.0f) {
+        cv_norm = 1.0f;
+      }
+      new_amplitude = (1.0f - knob_val) * cv_norm + knob_val;
+    } else {
+      new_amplitude = knob_val;
+    }
+    if (new_amplitude < 0.0f) {
+      new_amplitude = 0.0f;
+    } else if (new_amplitude > 1.0f) {
+      new_amplitude = 1.0f;
+    }
+
+    // Detect meaningful change (1% step) or manual knob change when idle for logging
+    int amp_step = static_cast<int>(new_amplitude * 100.0f);
+    int prev_amp_step = static_cast<int>(amplitude_ * 100.0f);
+    if (amp_step != prev_amp_step || (knob_changed && cv1_volts <= kCvNoiseThreshold)) {
       changed = true;
     }
+    amplitude_ = new_amplitude;
+
     // If the scrub knob has changed, advance to the next sample that
     // should be played and set the begining of the sequence to that
     // value.
@@ -316,8 +359,8 @@ class CVRecorder {
     LOG_INFO("sample_rate_: %d, buffer_size_: %d, "
 	     "record_index_: %d, recorded_length_: %d",
 	     sample_rate_, buffer_size_, record_index_, recorded_length_);
-    LOG_INFO("play_index_increment_: %d, amplitude_: %s",
-	     play_index_increment_, f2a(amplitude_));
+    LOG_INFO("play_index_increment_: %d, amplitude_: %s, cv1_in: %s V",
+	     play_index_increment_, f2a(amplitude_), f2a(cv_in1_.GetCalibratedValue()));
     LOG_INFO("first_sample_to_play_: %d", first_sample_to_play_);
     LOG_INFO("time recorded: %s [ms]", f2a(RecordLengthInMilliseconds()));
     if (abreviated) {
@@ -349,6 +392,7 @@ class CVRecorder {
 
   Knob scrub_knob_;		 // Knob setting the replay offset
   Knob speed_knob_;              // Knob to change playback speed/direction
+  CVIn cv_in1_;                  // CV input #1 controlling gain
   Transcaler speed_backward_;    // Map speed knob values to bwd playback speed
   Transcaler speed_forward_;     // Map speed knob values to fwd playback speed
   

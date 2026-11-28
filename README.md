@@ -15,14 +15,17 @@ make LOG=0      # Build with USB logging disabled (omits boot delay on
 
 ## util/
 
-- `util.h`: `LOG_{INFO,WARN,ERROR,FATAL}` helper functions and
+- `util.h`: `LOG_{INFO,WARN,ERROR,FATAL}` helper functions,
   hardware pin constants (`GATE_IN_1`/`2`, `GATE_OUT_1`/`2`,
-  `PUSH_BUTTON`, `TOGGLE_SWITCH`).  Logging is enabled by default and
-  can be disabled at build time with `make LOG=0` (which omits
-  `LOG_ON` and removes the USB terminal boot delay). `f2a` methods
-  help convert a float to a string for logging, with `FLOAT_PRECISION`
-  digits. Really useful: `LOG_INFO_EVERY_MS` which allows you to print
-  something at an interval in milli-seconds.
+  `PUSH_BUTTON`, `TOGGLE_SWITCH`), and hardware analog channel mapping
+  constants (`KNOB_1`..`4`, `CV_IN_1`..`4`) mapping Daisy Patch
+  SM channels (0-3 for potentiometers, 4-7 for front-panel CV input
+  jacks). Logging is enabled by default and can be disabled at build
+  time with `make LOG=0` (which omits `LOG_ON` and removes the USB
+  terminal boot delay). `f2a` methods help convert a float to a string
+  for logging, with `FLOAT_PRECISION` digits. Really useful:
+  `LOG_INFO_EVERY_MS` which allows you to print something at an interval
+  in milli-seconds.
 
   Offers some simplified printing of floating point values (an internal
   ring of static buffers allows multiple `f2a` calls in one statement):
@@ -70,8 +73,12 @@ make LOG=0      # Build with USB logging disabled (omits boot delay on
   at their middile position or to properly drive the `LED` device
   described above.
 
-- `cv.h`: Define the `CVIn` and `CVOut` classes. `CVOut` instances are
-  compensated for their offset to truly map from -5.0v to +5.0V.
+- `cv.h`: Define the `CVIn` and `CVOut` classes. `CVIn` reads and
+  linearizes the 4 external Eurorack CV inputs (-5.0V to +5.0V) using
+  dual-segment calibration with factory helpers `CreateCVIn1()` through
+  `CreateCVIn4()` mapped to `CV_IN_1`..`4` (`patch_sm::CV_5`..`CV_8`).
+  `CVOut` instances drive the CV Out 1 DAC channel with offset and scale
+  compensation.
 
 - `push_button.h`: An instance of the `OnOffPushButton` class will
   tell you whether the patch.Init() push button is in the `OFF` or
@@ -148,8 +155,17 @@ prints its current state and state transitions.)
   The CV sequence can also be restarted by applying a positive gate
   signal to the input gate #1.
 
+  **CV Input #1 Gain Control**:
+  CV Input #1 controls the replay gain. When a voltage above a 50mV noise
+  threshold (`kCvNoiseThreshold = 0.05f`) is detected on CV Input #1:
+  - Knob #2 at `0.0`: CV Input #1 controls 100% of the gain.
+  - Knob #2 at `1.0`: CV Input #1 controls nothing (knob holds full gain).
+  - In between: smooth linear blend (`(1.0f - knob) * cv_norm + knob`).
+  When no CV signal is present (unpatched or below noise threshold),
+  Knob #2 operates normally as manual gain control.
+
 ![](cvrecorder.png)
 
 Left TODO:
 
-- Use CV to supplement the knobs
+- Use CV 2..4 to supplement scrub and speed knobs
