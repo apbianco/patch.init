@@ -45,6 +45,7 @@ constexpr int CV_IN_4 = patch_sm::CV_8; // Index 7 (CV In 4 Jack)
 // the GetHardware() function.
 void InitHardware(bool debug);
 DaisyPatchSM *GetHardware();
+uint32_t GetLogDeltaMs(uint32_t now);
 
 // Format a float using an internal ring of 5 static buffers (128 bytes each).
 // Up to 5 f2a() calls can be safely used in a single LOG_* / printf invocation
@@ -59,16 +60,23 @@ char *f2a(float f, char buffer[128]);
 #ifdef LOG_ON
 template <typename... VA>
 static void LOG_(const char *format, const char *what, VA... va) {
-  char new_format[128];
-  GetHardware()->PrintLine(strcat(strcpy(new_format, what), format), va...);
+  char new_format[256];
+  uint32_t now = System::GetNow();
+  uint32_t delta = GetLogDeltaMs(now);
+  snprintf(new_format, sizeof(new_format), "%s[%07lu+%04lu] %s", what,
+           static_cast<unsigned long>(now),
+           static_cast<unsigned long>(delta),
+           format);
+  GetHardware()->PrintLine(new_format, va...);
 }
 #else
 template <typename... VA>
 static void LOG_(const char* format, const char *what, VA... va) {}
 #endif //  LOG_ON
 
-// Log with //, !!, ** or +_O prefixes. Logging a fatal error makes
-// the program exit.
+// Log with //, !!, ** or +_O prefixes, an absolute timestamp in milliseconds
+// since boot ([0000000]), and a relative delta (+0000) since the previous log.
+// Logging a fatal error makes the program exit.
 template <typename... VA>
 void LOG_INFO(const char *format, VA... va) {
   LOG_(format, "// ", va...);

@@ -11,6 +11,16 @@ using namespace daisysp;
 static DaisyPatchSM hw_;
 static bool debug_ = false;
 
+static uint32_t log_prev_time_ = 0;
+static bool log_has_prev_ = false;
+
+uint32_t GetLogDeltaMs(uint32_t now) {
+  uint32_t delta = log_has_prev_ ? (now - log_prev_time_) : 0;
+  log_prev_time_ = now;
+  log_has_prev_ = true;
+  return delta;
+}
+
 void InitHardware(bool debug) {
   hw_.Init();
 #ifdef LOG_ON
