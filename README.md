@@ -22,10 +22,12 @@ make LOG=0      # Build with USB logging disabled (omits boot delay on
   SM channels (0-3 for potentiometers, 4-7 for front-panel CV input
   jacks). Logging is enabled by default and can be disabled at build
   time with `make LOG=0` (which omits `LOG_ON` and removes the USB
-  terminal boot delay). `f2a` methods help convert a float to a string
-  for logging, with `FLOAT_PRECISION` digits. Really useful:
-  `LOG_INFO_EVERY_MS` which allows you to print something at an interval
-  in milli-seconds.
+  terminal boot delay). Log output includes an absolute timestamp in
+  milliseconds since boot and a relative delta in milliseconds since
+  the previous log operation (`[0000000+0000]`). `f2a` methods help
+  convert a float to a string for logging, with `FLOAT_PRECISION` digits.
+  Really useful: `LOG_INFO_EVERY_MS` which allows you to print something
+  at an interval in milli-seconds.
 
   Offers some simplified printing of floating point values (an internal
   ring of static buffers allows multiple `f2a` calls in one statement):
@@ -44,7 +46,11 @@ make LOG=0      # Build with USB logging disabled (omits boot delay on
 - `vstrig.h`: Converts Eurorack V-Trig (+5V active) to Moog-style
   S-Trig (0V active) with gate pass-through and fixed-pulse duration
   modes.  Constructor pins default to `GATE_IN_1` and `GATE_OUT_1`,
-  fully configurable.
+  fully configurable. An optional `LED` instance can be attached via
+  `SetLED()` to illuminate the faceplate LED while the trigger is active.
+  Documents the inline "diode trick" to safely interface patch.Init()'s
+  active push-pull gate output with vintage pull-up inputs (such as Moog
+  or Behringer 911 modules).
 
 - `knobs.h`: Create individual `Knob` class instances with range
    compentation. `PrintIfChange` and methods allow you to obtain a
@@ -117,8 +123,44 @@ working)
 
 ## VSTrig/
 
-Real-time Eurorack V-Trig (+5V) to Moog-style S-Trig (0V) active
-converter with pulse or gate pass-through mode. (Needs real testing)
+Real-time Eurorack V-Trig (+5V) to Moog-style S-Trig (0V active) converter
+with configurable gate pass-through or fixed-pulse duration modes (default:
+50ms pulse). Illuminates the faceplate LED when the trigger is active and
+outputs structured timing logs via USB serial (`[0000000+0000]`).
+
+### The "Diode Trick" for S-Trig Interfacing
+
+Vintage Moog hardware and clones (such as the 911 Envelope Generator) use
+S-Trig (Switch Trigger) inputs that are internally pulled up to a positive
+supply rail (+10V to +15V) and expect a short-to-ground (open collector) to
+trigger.
+
+Because `patch.Init()` drives its gate output via an active rail-to-rail
+op-amp (0V to +5V), driving +5V when inactive can fight the external
+pull-up and prevent the destination module from releasing or resetting.
+
+To emulate a true open-collector output without extra active circuitry,
+use the **diode trick**: wire a diode in series with the gate output:
+
+```
+patch.Init()                                Destination S-Trig
+GATE_OUT_1 (Tip) ----|<|------------------> S-Trig Input (Tip)
+                   (Cathode)
+                (Stripe to Daisy)
+
+GND (Sleeve)     -------------------------> GND (Sleeve)
+```
+
+- **Cathode (stripe)**: Connects to `GATE_OUT_1` on `patch.Init()`.
+- **Anode**: Connects to the destination S-Trig input jack.
+- **Recommended Diodes**: 1N4148 (standard switching diode) or a Schottky diode
+  like BAT42, BAT43, or 1N5819 (recommended for lower forward voltage drop
+  ~0.2–0.3V).
+- **Operation**:
+  - **Active (0V)**: Gate Out sinks current from the external pull-up through
+    the forward-biased diode to ground, pulling the S-Trig line low to trigger.
+  - **Inactive (+5V)**: The diode prevents `patch.Init()` from sourcing voltage
+    into the destination input, allowing it to float high cleanly to its pull-up rail.
 
 ## CVRecorder/
 
