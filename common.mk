@@ -23,3 +23,7 @@ endif
 # so that libDaisy's 'CPPFLAGS = $(CFLAGS)' assignment is not suppressed by GNU Make's override)
 override CPPFLAGS += -I../util $(CPPFLAGS_LOG)
 override CFLAGS   += -Werror -Wno-error=attributes
+
+# Ensure programming targets rebuild the application before flashing
+program-dfu: all
+program: all

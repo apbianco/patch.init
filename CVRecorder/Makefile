@@ -1,5 +1,5 @@
 # To build and flash:
-# make clean; make; make program-dfu
+# make program-dfu
 
 # Project Name
 TARGET = cvrecorder
