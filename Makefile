@@ -1,6 +1,6 @@
 # Top-level Makefile for patch.init projects
 
-PROJECTS = CV CVRecorder Gate Knobs Switches ToggleSwitch TuringMachine VSTrig
+PROJECTS = CV CVRecorder GCCA Gate Knobs Switches ToggleSwitch TuringMachine VSTrig
 
 .PHONY: all clean $(PROJECTS)
 

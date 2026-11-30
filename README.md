@@ -106,6 +106,27 @@ occurs (when a knob was turned.)
 
 Map the state of the faceplate LED to the push button
 
+## GCCA/
+
+Gate Controlled Chord Arpeggiator: outputs 1V/oct chord arpeggio sequences
+(up to 5 notes per chord) on CV Out 1 with a 10ms trigger pulse on Gate Out 1
+each time a note plays.
+
+- **Knob 1**: Number of notes to play (`0` = muted/no notes .. `5` = full chord).
+- **Knob 2**: Auto-loop step interval when the toggle switch is down
+  (`20ms` at minimum to `5000ms` at maximum).
+- **Knob 3**: Base octave (`C0` at minimum to `C5` at maximum).
+- **Knob 4 & CV In 4**: Active chord selection from the built-in 1V/oct chord
+  table. Bipolar **CV In 4** (`-5V` to `+5V`) adds directly to Knob 4 (with Knob
+  4 at noon, `-5V` selects the first chord and `+5V` selects the last) through a
+  midpoint-centered non-linear curve that moves slowly within `±1/8` of center
+  and accelerates smoothly toward both ends.
+- **Toggle Switch**: Up = advance one note per Gate In 1 pulse; Down = loop
+  automatically at the speed set by Knob 2.
+- **Push Button**: Start / Stop toggle. The system boots in stopped mode with
+  the faceplate LED breathing smoothly at `0.5 Hz` (2s period); pressing the
+  button starts emitting notes, and pressing it again stops playback.
+
 ## Gate/
 
 Demonstrate `InGate` and `OutGate` usage by arming a 20ms pulse on
