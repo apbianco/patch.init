@@ -1,18 +1,18 @@
 // Gate Controlled Chord Arpeggiator (GCCA) for Electrosmith patch.Init().
 //
 // Hardware mapping:
-//   - Knob 1 (KNOB_1): Number of notes to play in the chord sequence
-//                      (0 = no notes played .. kMaxNotes = 5 notes)
-//   - Knob 2 (KNOB_2): Auto-loop step interval when toggle is DOWN
-//                      (min_interval_ms [default 20ms] .. max_interval_ms [default 5000ms])
-//   - Knob 3 (KNOB_3): Base octave selection (C0 = 0V .. C5 = 5V)
-//   - Knob 4 (KNOB_4): Active chord selection from kChordTable
-//   - CV In 4 (CV_IN_4): Bipolar (-5V .. +5V) chord modulation added directly
-//                      to Knob 4 (with Knob 4 at noon, -5V -> min, +5V -> max).
+//   - Knob 1 (KNOB_1): Active chord selection from kChordTable
+//   - CV In 1 (CV_IN_1): Bipolar (-5V .. +5V) chord modulation added directly
+//                      to Knob 1 (with Knob 1 at noon, -5V -> min, +5V -> max).
 //                      Uses a midpoint-centered non-linear curve: slow inside
 //                      midpoint +/- 1/8 ([0.375, 0.625]), accelerating outside.
+//   - Knob 2 (KNOB_2 / CV_2): Base octave / root selection (C0 = 0V .. C5 = 5V)
+//   - Knob 3 (KNOB_3 / CV_3): Number of notes to play in the chord sequence
+//                      (0 = no notes played .. kMaxNotes = 5 notes)
+//   - Knob 4 (KNOB_4 / CV_4): Tuning trim adding 0 .. +1 semitone (0 .. +1/12 V)
+//                      starting on the 2nd note of a chord (steps 2..5)
 //   - Toggle Switch:   UP   = Gate-controlled (advance on Gate In 1 rising edge)
-//                      DOWN = Auto-loop at Knob 2 speed
+//                      DOWN = Auto-loop at fixed loop_interval_ms (default 500ms)
 //   - Push Button:     Start / Stop toggle (boots in STOPPED mode with the
 //                      faceplate LED pulsing smoothly at 0.5 Hz)
 //   - Gate In 1:       External clock/trigger input (active when running & toggle UP)
@@ -46,14 +46,13 @@ constexpr size_t kMaxNotes = 5;
 constexpr float kMinCvOutVolts = 0.0f;
 constexpr float kMaxCvOutVolts = 5.0f;
 
-// Octave range controlled by Knob 3 (C0 = 0V .. C5 = 5V).
+// Octave range controlled by Knob 2 (C0 = 0V .. C5 = 5V).
 constexpr int kMinOctave = 0;
 constexpr int kMaxOctave = 5;
 
 // Default timing parameters (milliseconds).
-constexpr uint32_t kDefaultMinIntervalMs = 20;
-constexpr uint32_t kDefaultMaxIntervalMs = 5000;
-constexpr uint32_t kDefaultTrigLengthMs  = 10;
+constexpr uint32_t kDefaultLoopIntervalMs = 500;
+constexpr uint32_t kDefaultTrigLengthMs   = 10;
 
 // Stopped-mode LED breathing parameters (0.5 Hz = 2000ms full period).
 constexpr uint32_t kStoppedBreathPeriodMs = 2000;
@@ -66,9 +65,40 @@ constexpr float SemitonesToVolts(int semitones) {
   return static_cast<float>(semitones) / 12.0f;
 }
 
-// CV In 4 bipolar modulation parameters (-5V .. +5V added to Knob 4).
+// 1V/oct CV Out 1 pitch-tracking calibration constants.
+// Pivots around kCalCenterVolts (C2 = 2.0V), which stays fixed and in tune.
+//
+// How to calibrate with a tuner:
+//   1. Set Knob 2 to C2 (2.0V) and tune your synth so C2 is dead-on (0 cents).
+//   2. Switch up to C3 (or C4) and measure the pitch error in cents per octave:
+//      - If high octaves are FLAT by N cents/oct, set kCalHighCentsPerOctave = +N.
+//      - If high octaves are SHARP by N cents/oct, set kCalHighCentsPerOctave = -N.
+//   3. Switch down to C1 and measure the pitch error in cents:
+//      - If C1 is SHARP by N cents, set kCalLowCentsPerOctave = +N.
+//      - If C1 is FLAT by N cents, set kCalLowCentsPerOctave = -N.
+//   (For a linear DAC gain error, low and high errors match in sign and
+//    magnitude, so setting kCalCentsPerOctave alone corrects the full range.)
+constexpr float kCalCenterVolts        = 2.0f; // C2 (mid octave center point)
+constexpr float kCalCentsPerOctave     = 0.0f; // + widens octaves, - narrows octaves
+constexpr float kCalLowCentsPerOctave  = kCalCentsPerOctave;
+constexpr float kCalHighCentsPerOctave = kCalCentsPerOctave;
+
+// Apply piecewise-linear 1V/oct tracking correction pivoted at kCalCenterVolts.
+constexpr float CalibratePitchVolts(float nominal_v) {
+  float delta = nominal_v - kCalCenterVolts;
+  float cents_per_oct = (delta < 0.0f) ? kCalLowCentsPerOctave
+                                       : kCalHighCentsPerOctave;
+  float scale = 1.0f + (cents_per_oct / 1200.0f);
+  return kCalCenterVolts + delta * scale;
+}
+
+// Knob 4 (CV_4) tuning offset applied starting on the 2nd note of a chord (steps 1..4).
+constexpr size_t kTuneStartStep = 1;
+constexpr float  kTuneMaxVolts  = SemitonesToVolts(1); // +1 semitone (+1/12 V)
+
+// CV In 1 bipolar modulation parameters (-5V .. +5V added to Knob 1).
 constexpr float kCvNoiseThresholdVolts = 0.05f;
-constexpr float kCv4FullSpanVolts      = 10.0f;  // -5V..+5V maps to -0.5..+0.5
+constexpr float kCv1FullSpanVolts      = 10.0f;  // -5V..+5V maps to -0.5..+0.5
 constexpr float kChordCurveKnee        = 0.125f; // 1/8 above/below midpoint (0.5)
 constexpr float kChordCenterSlope      = 0.4f;   // Slower rate of change near center
 
@@ -83,8 +113,8 @@ inline float Clamp(float v, float lo, float hi) {
   return v;
 }
 
-// Non-linear shaping curve for Knob 4 + CV4 in [0.0, 1.0]:
-// - Symmetric around midpoint 0.5 (Knob 4 at noon, CV4 at 0V).
+// Non-linear shaping curve for Knob 1 + CV1 in [0.0, 1.0]:
+// - Symmetric around midpoint 0.5 (Knob 1 at noon, CV1 at 0V).
 // - Inside [0.375, 0.625] (midpoint +/- 1/8): gentle linear slope (kChordCenterSlope).
 // - Outside [0.375, 0.625]: C1-continuous quadratic acceleration to 0.0 and 1.0.
 inline float ShapeChordControl(float u) {
@@ -129,46 +159,108 @@ struct Chord {
   float notes_v[kMaxNotes];
 };
 
-// 1V/oct chord table (up to kMaxNotes = 5 notes per chord).
+// 1V/oct chord table (24 C-rooted chords, up to kMaxNotes = 5 notes per chord).
+// Ordered for smooth voice-leading sweeps from darkest/tense (-5V) through
+// open/neutral center (0V / noon) to brightest/ethereal (+5V).
 // Note intervals are expressed in semitones above the root and converted
 // at compile time to 1V/oct voltages.
 constexpr Chord kChordTable[] = {
-  // Major triad + octave + 10th (C, E, G, C', E')
-  { "Major",      { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(7),
-                    SemitonesToVolts(12), SemitonesToVolts(16) } },
-  // Minor triad + octave + minor 10th (C, Eb, G, C', Eb')
-  { "Minor",      { SemitonesToVolts(0), SemitonesToVolts(3), SemitonesToVolts(7),
-                    SemitonesToVolts(12), SemitonesToVolts(15) } },
-  // Major 9th / Maj7 voicing (C, E, G, B, D')
-  { "Maj9",       { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(7),
-                    SemitonesToVolts(11), SemitonesToVolts(14) } },
-  // Minor 9th / Min7 voicing (C, Eb, G, Bb, D')
+  // Phrygian dark b2 + b7: C,  Db,  G,   Bb,  C'
+  //                        Do, Réb, Sol, Sib, Do'
+  { "Phrygian",   { SemitonesToVolts(0), SemitonesToVolts(1), SemitonesToVolts(7),
+                    SemitonesToVolts(10), SemitonesToVolts(12) } },
+  // Diminished 7th + octave: C,  Eb,  Gb,   A,  C'
+  //                          Do, Mib, Solb, La, Do'
+  { "Dim7",       { SemitonesToVolts(0), SemitonesToVolts(3), SemitonesToVolts(6),
+                    SemitonesToVolts(9), SemitonesToVolts(12) } },
+  // Half-diminished 9th / m9b5: C,  Eb,  Gb,   Bb,  D'
+  //                             Do, Mib, Solb, Sib, Ré'
+  { "HalfDim7",   { SemitonesToVolts(0), SemitonesToVolts(3), SemitonesToVolts(6),
+                    SemitonesToVolts(10), SemitonesToVolts(14) } },
+  // Minor 11th voicing: C,  Eb,  G,   Bb,  F'
+  //                     Do, Mib, Sol, Sib, Fa'
+  { "Min11",      { SemitonesToVolts(0), SemitonesToVolts(3), SemitonesToVolts(7),
+                    SemitonesToVolts(10), SemitonesToVolts(17) } },
+  // Minor 9th / Min7 voicing: C,  Eb,  G,   Bb,  D'
+  //                           Do, Mib, Sol, Sib, Ré'
   { "Min9",       { SemitonesToVolts(0), SemitonesToVolts(3), SemitonesToVolts(7),
                     SemitonesToVolts(10), SemitonesToVolts(14) } },
-  // Dominant 9th / Dom7 voicing (C, E, G, Bb, D')
-  { "Dom9",       { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(7),
-                    SemitonesToVolts(10), SemitonesToVolts(14) } },
-  // Suspended 2nd + octave + 9th (C, D, G, C', D')
-  { "Sus2",       { SemitonesToVolts(0), SemitonesToVolts(2), SemitonesToVolts(7),
-                    SemitonesToVolts(12), SemitonesToVolts(14) } },
-  // Suspended 4th + octave + 11th (C, F, G, C', F')
-  { "Sus4",       { SemitonesToVolts(0), SemitonesToVolts(5), SemitonesToVolts(7),
-                    SemitonesToVolts(12), SemitonesToVolts(17) } },
-  // Diminished 7th + octave (C, Eb, Gb, A, C')
-  { "Dim7",       { SemitonesToVolts(0), SemitonesToVolts(3), SemitonesToVolts(6),
-                    SemitonesToVolts(9),  SemitonesToVolts(12) } },
-  // Augmented triad + octave + aug 10th (C, E, G#, C', E')
-  { "Aug",        { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(8),
-                    SemitonesToVolts(12), SemitonesToVolts(16) } },
-  // Minor Major 9th (C, Eb, G, B, D')
+  // Minor 6/9 Dorian voicing: C,  Eb,  G,   A,  D'
+  //                           Do, Mib, Sol, La, Ré'
+  { "Min6/9",     { SemitonesToVolts(0), SemitonesToVolts(3), SemitonesToVolts(7),
+                    SemitonesToVolts(9), SemitonesToVolts(14) } },
+  // Minor Major 9th: C,  Eb,  G,   B,  D'
+  //                  Do, Mib, Sol, Si, Ré'
   { "MinMaj9",    { SemitonesToVolts(0), SemitonesToVolts(3), SemitonesToVolts(7),
                     SemitonesToVolts(11), SemitonesToVolts(14) } },
-  // Fifths & octaves (C, G, C', G', C'')
+  // Minor add9 + minor 10th: C,  Eb,  G,   D',  Eb'
+  //                          Do, Mib, Sol, Ré', Mib'
+  { "MinAdd9",    { SemitonesToVolts(0), SemitonesToVolts(3), SemitonesToVolts(7),
+                    SemitonesToVolts(14), SemitonesToVolts(15) } },
+  // Minor triad + octave + minor 10th: C,  Eb,  G,   C',  Eb'
+  //                                    Do, Mib, Sol, Do', Mib'
+  { "Minor",      { SemitonesToVolts(0), SemitonesToVolts(3), SemitonesToVolts(7),
+                    SemitonesToVolts(12), SemitonesToVolts(15) } },
+  // Quartal stacked fourths: C,  F,  Bb,  Eb',  G'
+  //                          Do, Fa, Sib, Mib', Sol'
+  { "Quartal",    { SemitonesToVolts(0), SemitonesToVolts(5), SemitonesToVolts(10),
+                    SemitonesToVolts(15), SemitonesToVolts(19) } },
+  // Dominant 9th suspended 4th: C,  F,  G,   Bb,  D'
+  //                             Do, Fa, Sol, Sib, Ré'
+  { "9sus4",      { SemitonesToVolts(0), SemitonesToVolts(5), SemitonesToVolts(7),
+                    SemitonesToVolts(10), SemitonesToVolts(14) } },
+  // Fifths & octaves: C,  G,   C',  G',   C''
+  //                   Do, Sol, Do', Sol', Do''
   { "Power",      { SemitonesToVolts(0), SemitonesToVolts(7), SemitonesToVolts(12),
                     SemitonesToVolts(19), SemitonesToVolts(24) } },
-  // Major pentatonic (C, D, E, G, A)
+  // Suspended 2nd + octave + 9th: C,  D,  G,   C',  D'
+  //                               Do, Ré, Sol, Do', Ré'
+  { "Sus2",       { SemitonesToVolts(0), SemitonesToVolts(2), SemitonesToVolts(7),
+                    SemitonesToVolts(12), SemitonesToVolts(14) } },
+  // Suspended 4th + octave + 11th: C,  F,  G,   C',  F'
+  //                                Do, Fa, Sol, Do', Fa'
+  { "Sus4",       { SemitonesToVolts(0), SemitonesToVolts(5), SemitonesToVolts(7),
+                    SemitonesToVolts(12), SemitonesToVolts(17) } },
+  // Major triad + octave + 10th: C,  E,  G,   C',  E'
+  //                              Do, Mi, Sol, Do', Mi'
+  { "Major",      { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(7),
+                    SemitonesToVolts(12), SemitonesToVolts(16) } },
+  // Major pentatonic: C,  D,  E,  G,   A
+  //                   Do, Ré, Mi, Sol, La
   { "Pentatonic", { SemitonesToVolts(0), SemitonesToVolts(2), SemitonesToVolts(4),
                     SemitonesToVolts(7), SemitonesToVolts(9) } },
+  // Major add9 + 10th: C,  E,  G,   D',  E'
+  //                    Do, Mi, Sol, Ré', Mi'
+  { "Add9",       { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(7),
+                    SemitonesToVolts(14), SemitonesToVolts(16) } },
+  // Major 6/9 voicing: C,  E,  G,   A,  D'
+  //                    Do, Mi, Sol, La, Ré'
+  { "Maj6/9",     { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(7),
+                    SemitonesToVolts(9), SemitonesToVolts(14) } },
+  // Major 9th / Maj7 voicing: C,  E,  G,   B,  D'
+  //                           Do, Mi, Sol, Si, Ré'
+  { "Maj9",       { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(7),
+                    SemitonesToVolts(11), SemitonesToVolts(14) } },
+  // Lydian Maj7#11 voicing: C,  E,  G,   B,  F#'
+  //                         Do, Mi, Sol, Si, Fa#'
+  { "Lydian",     { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(7),
+                    SemitonesToVolts(11), SemitonesToVolts(18) } },
+  // Dominant 9th / Dom7 voicing: C,  E,  G,   Bb,  D'
+  //                              Do, Mi, Sol, Sib, Ré'
+  { "Dom9",       { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(7),
+                    SemitonesToVolts(10), SemitonesToVolts(14) } },
+  // Dominant 7#9 Hendrix voicing: C,  E,  G,   Bb,  D#'
+  //                               Do, Mi, Sol, Sib, Ré#'
+  { "Dom7#9",     { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(7),
+                    SemitonesToVolts(10), SemitonesToVolts(15) } },
+  // Augmented Major 9th: C,  E,  G#,   B,  D'
+  //                      Do, Mi, Sol#, Si, Ré'
+  { "AugMaj9",    { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(8),
+                    SemitonesToVolts(11), SemitonesToVolts(14) } },
+  // Augmented triad + octave + 10th: C,  E,  G#,   C',  E'
+  //                                  Do, Mi, Sol#, Do', Mi'
+  { "Aug",        { SemitonesToVolts(0), SemitonesToVolts(4), SemitonesToVolts(8),
+                    SemitonesToVolts(12), SemitonesToVolts(16) } },
 };
 
 constexpr size_t kNumChords = sizeof(kChordTable) / sizeof(kChordTable[0]);
@@ -241,32 +333,27 @@ class State {
 // Main Gate Controlled Chord Arpeggiator controller.
 class GCCA {
  public:
-  GCCA(uint32_t min_interval_ms = kDefaultMinIntervalMs,
-       uint32_t max_interval_ms = kDefaultMaxIntervalMs,
-       uint32_t trig_length_ms  = kDefaultTrigLengthMs) :
-    min_interval_ms_(min_interval_ms),
-    max_interval_ms_(max_interval_ms),
+  GCCA(uint32_t loop_interval_ms = kDefaultLoopIntervalMs,
+       uint32_t trig_length_ms   = kDefaultTrigLengthMs) :
+    loop_interval_ms_(loop_interval_ms),
     trig_length_ms_(trig_length_ms),
     running_(false),
     num_notes_(0),
     octave_(kMinOctave),
     chord_index_(0),
     current_step_(0),
-    step_interval_ms_(min_interval_ms),
     last_note_time_ms_(0),
     last_voltage_(0.0f),
     chord_knob_val_(0.0f),
-    cv4_volts_(0.0f),
+    cv1_volts_(0.0f),
+    tune_offset_v_(0.0f),
     breath_start_ms_(0),
     last_breath_update_ms_(0),
-    notes_knob_(CreateKnob1()),
-    speed_knob_(CreateKnob2()),
-    octave_knob_(CreateKnob3()),
-    chord_knob_(CreateKnob4()),
-    cv_in4_(CreateCVIn4()),
-    speed_scaler_(Transcaler(0.0f, 1.0f,
-                             static_cast<float>(min_interval_ms),
-                             static_cast<float>(max_interval_ms))),
+    chord_knob_(CreateKnob1()),
+    cv_in1_(CreateCVIn1()),
+    octave_knob_(CreateKnob2()),
+    notes_knob_(CreateKnob3()),
+    tune_knob_(CreateKnob4()),
     cv_out_(),
     gate_in_(CreateInGate1()),
     gate_out_(CreateOutGate1()),
@@ -288,8 +375,10 @@ class GCCA {
     last_note_time_ms_ = now;
     breath_start_ms_ = now;
     last_breath_update_ms_ = now - kStoppedBreathUpdateMs;
-    cv_out_.SetVoltage(static_cast<float>(octave_));
-    last_voltage_ = static_cast<float>(octave_);
+    float initial_v = Clamp(CalibratePitchVolts(static_cast<float>(octave_)),
+                            kMinCvOutVolts, kMaxCvOutVolts);
+    cv_out_.SetVoltage(initial_v);
+    last_voltage_ = initial_v;
 
     if (state != nullptr) {
       state->AdvanceTo(State::STOPPED);
@@ -308,7 +397,7 @@ class GCCA {
       gate_in_.SetDebug();
       gate_out_.SetDebug();
       cv_out_.SetDebug();
-      cv_in4_.SetDebug();
+      cv_in1_.SetDebug();
     }
   }
 
@@ -327,7 +416,7 @@ class GCCA {
       toggle_.IsUp() ? State::GATE_CONTROLLED : State::AUTO_LOOP;
     if (target_mode == State::AUTO_LOOP) {
       // Emit the first note immediately when starting in auto-loop mode.
-      last_note_time_ms_ = System::GetNow() - step_interval_ms_;
+      last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
     }
     if (state != nullptr) {
       state->AdvanceTo(target_mode);
@@ -391,7 +480,7 @@ class GCCA {
 
     // Update operating mode from the 2-position toggle switch:
     //   UP   -> GATE_CONTROLLED (advance on Gate In 1 rising edge)
-    //   DOWN -> AUTO_LOOP (loop automatically at Knob 2 speed)
+    //   DOWN -> AUTO_LOOP (loop automatically at fixed loop_interval_ms_)
     State::StateValue target_mode =
       toggle_.IsUp() ? State::GATE_CONTROLLED : State::AUTO_LOOP;
     bool mode_changed = (state != nullptr && state->GetState() != target_mode);
@@ -399,7 +488,7 @@ class GCCA {
       state->AdvanceTo(target_mode);
       if (target_mode == State::AUTO_LOOP) {
         // Trigger promptly when switching into auto-loop mode.
-        last_note_time_ms_ = System::GetNow() - step_interval_ms_;
+        last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
       }
     }
 
@@ -410,7 +499,7 @@ class GCCA {
         }
       } else {
         uint32_t now = System::GetNow();
-        if (now - last_note_time_ms_ >= step_interval_ms_) {
+        if (now - last_note_time_ms_ >= loop_interval_ms_) {
           PlayNextNote();
         }
       }
@@ -436,7 +525,9 @@ class GCCA {
 
     const Chord &chord = kChordTable[chord_index_];
     float raw_voltage = static_cast<float>(octave_) + chord.notes_v[current_step_];
-    float clamped_voltage = Clamp(raw_voltage, kMinCvOutVolts, kMaxCvOutVolts);
+    float tune_v = (current_step_ >= kTuneStartStep) ? tune_offset_v_ : 0.0f;
+    float calibrated_voltage = CalibratePitchVolts(raw_voltage) + tune_v;
+    float clamped_voltage = Clamp(calibrated_voltage, kMinCvOutVolts, kMaxCvOutVolts);
 
     // Output 1V/oct pitch CV first so it settles before the trigger pulse fires.
     cv_out_.SetVoltage(clamped_voltage);
@@ -452,23 +543,25 @@ class GCCA {
 #ifdef LOG_ON
     char note_name[16];
     FormatNoteFromVolts(raw_voltage, note_name, sizeof(note_name));
-    if (raw_voltage > kMaxCvOutVolts) {
-      LOG_INFO("Play: %s (base=C%d, chord=%s, step=%u/%u, cv=%sV [clamped from %sV])",
+    if (calibrated_voltage < kMinCvOutVolts || calibrated_voltage > kMaxCvOutVolts) {
+      LOG_INFO("Play: %s (base=C%d, chord=%s, step=%u/%u, cv=%sV [clamped from %sV], tune=+%sc)",
                note_name,
                octave_,
                chord.name,
                static_cast<unsigned int>(current_step_ + 1),
                static_cast<unsigned int>(num_notes_),
                f2a(clamped_voltage),
-               f2a(raw_voltage));
+               f2a(calibrated_voltage),
+               f2a(tune_v * 1200.0f));
     } else {
-      LOG_INFO("Play: %s (base=C%d, chord=%s, step=%u/%u, cv=%sV)",
+      LOG_INFO("Play: %s (base=C%d, chord=%s, step=%u/%u, cv=%sV, tune=+%sc)",
                note_name,
                octave_,
                chord.name,
                static_cast<unsigned int>(current_step_ + 1),
                static_cast<unsigned int>(num_notes_),
-               f2a(clamped_voltage));
+               f2a(clamped_voltage),
+               f2a(tune_v * 1200.0f));
     }
 #endif
 
@@ -477,7 +570,8 @@ class GCCA {
 
   void Print() const {
     LOG_INFO("GCCA [%s]: chord=%s (%u/%u), notes=%u/%u, oct=C%d, "
-             "interval=%lums [%lu..%lu], trig=%lums, step=%u, cv=%sV, cv4=%sV",
+             "interval=%lums, trig=%lums, step=%u, cv=%sV, cv1=%sV, "
+             "tune=+%sc (+%sV)",
              running_ ? "RUNNING" : "STOPPED",
              kChordTable[chord_index_].name,
              static_cast<unsigned int>(chord_index_ + 1),
@@ -485,20 +579,68 @@ class GCCA {
              static_cast<unsigned int>(num_notes_),
              static_cast<unsigned int>(kMaxNotes),
              octave_,
-             static_cast<unsigned long>(step_interval_ms_),
-             static_cast<unsigned long>(min_interval_ms_),
-             static_cast<unsigned long>(max_interval_ms_),
+             static_cast<unsigned long>(loop_interval_ms_),
              static_cast<unsigned long>(trig_length_ms_),
              static_cast<unsigned int>(current_step_),
              f2a(last_voltage_),
-             f2a(cv4_volts_));
+             f2a(cv1_volts_),
+             f2a(tune_offset_v_ * 1200.0f),
+             f2a(tune_offset_v_));
   }
 
  private:
   void ReadKnobs(bool force_update) {
     bool changed = false;
 
-    // Knob 1: number of notes to play (0 .. kMaxNotes).
+    // Knob 1 + CV In 1: chord selection from kChordTable.
+    // CV1 (-5V..+5V) is normalized to [-0.5, +0.5] and added directly to Knob 1
+    // so that with Knob 1 at noon (0.5), -5V reaches 0.0 and +5V reaches 1.0.
+    // The combined value is passed through ShapeChordControl() for slower
+    // movement within midpoint +/- 1/8 and accelerating movement outside.
+    bool chord_input_changed = force_update;
+    float chord_val = 0.0f;
+    if (chord_knob_.GetCalibratedValueAndIndicateChange(&chord_val) || force_update) {
+      chord_knob_val_ = Clamp(chord_val, 0.0f, 1.0f);
+      chord_input_changed = true;
+    }
+    float cv1_val = 0.0f;
+    if (cv_in1_.GetCalibratedValueAndIndicateChange(&cv1_val) || force_update) {
+      if (std::fabs(cv1_val) <= kCvNoiseThresholdVolts) {
+        cv1_val = 0.0f;
+      }
+      cv1_volts_ = Clamp(cv1_val, -5.0f, 5.0f);
+      chord_input_changed = true;
+    }
+    if (chord_input_changed) {
+      float combined = Clamp(chord_knob_val_ + (cv1_volts_ / kCv1FullSpanVolts),
+                             0.0f, 1.0f);
+      float shaped = ShapeChordControl(combined);
+      size_t new_chord = static_cast<size_t>(shaped * kNumChords);
+      if (new_chord >= kNumChords) {
+        new_chord = kNumChords - 1;
+      }
+      if (new_chord != chord_index_) {
+        chord_index_ = new_chord;
+        changed = true;
+      }
+    }
+
+    // Knob 2 (CV_2): base octave / root selection (C0 .. C5).
+    float octave_val = 0.0f;
+    if (octave_knob_.GetCalibratedValueAndIndicateChange(&octave_val) || force_update) {
+      octave_val = Clamp(octave_val, 0.0f, 1.0f);
+      int num_octaves = (kMaxOctave - kMinOctave) + 1;
+      int new_octave = kMinOctave + static_cast<int>(octave_val * num_octaves);
+      if (new_octave > kMaxOctave) {
+        new_octave = kMaxOctave;
+      }
+      if (new_octave != octave_) {
+        octave_ = new_octave;
+        changed = true;
+      }
+    }
+
+    // Knob 3 (CV_3): number of notes to play (0 .. kMaxNotes).
     // Divided into (kMaxNotes + 1) equal bins so 0 and kMaxNotes are
     // reliably reachable at the potentiometer endpoints.
     float notes_val = 0.0f;
@@ -515,72 +657,19 @@ class GCCA {
           current_step_ = 0;
         }
         if (was_silent && num_notes_ > 0) {
-          last_note_time_ms_ = System::GetNow() - step_interval_ms_;
+          last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
         }
         changed = true;
       }
     }
 
-    // Knob 2: auto-loop interval in milliseconds (min_interval_ms_ .. max_interval_ms_).
-    float speed_val = 0.0f;
-    if (speed_knob_.GetCalibratedValueAndIndicateChange(&speed_val) || force_update) {
-      speed_val = Clamp(speed_val, 0.0f, 1.0f);
-      float scaled_ms = Clamp(speed_scaler_.Transcale(speed_val),
-                              static_cast<float>(min_interval_ms_),
-                              static_cast<float>(max_interval_ms_));
-      uint32_t new_interval = static_cast<uint32_t>(scaled_ms + 0.5f);
-      if (new_interval != step_interval_ms_) {
-        step_interval_ms_ = new_interval;
-        changed = true;
-      }
-    }
-
-    // Knob 3: base octave (C0 .. C5).
-    float octave_val = 0.0f;
-    if (octave_knob_.GetCalibratedValueAndIndicateChange(&octave_val) || force_update) {
-      octave_val = Clamp(octave_val, 0.0f, 1.0f);
-      int num_octaves = (kMaxOctave - kMinOctave) + 1;
-      int new_octave = kMinOctave + static_cast<int>(octave_val * num_octaves);
-      if (new_octave > kMaxOctave) {
-        new_octave = kMaxOctave;
-      }
-      if (new_octave != octave_) {
-        octave_ = new_octave;
-        changed = true;
-      }
-    }
-
-    // Knob 4 + CV In 4: chord selection from kChordTable.
-    // CV4 (-5V..+5V) is normalized to [-0.5, +0.5] and added directly to Knob 4
-    // so that with Knob 4 at noon (0.5), -5V reaches 0.0 and +5V reaches 1.0.
-    // The combined value is passed through ShapeChordControl() for slower
-    // movement within midpoint +/- 1/8 and accelerating movement outside.
-    bool chord_input_changed = force_update;
-    float chord_val = 0.0f;
-    if (chord_knob_.GetCalibratedValueAndIndicateChange(&chord_val) || force_update) {
-      chord_knob_val_ = Clamp(chord_val, 0.0f, 1.0f);
-      chord_input_changed = true;
-    }
-    float cv4_val = 0.0f;
-    if (cv_in4_.GetCalibratedValueAndIndicateChange(&cv4_val) || force_update) {
-      if (std::fabs(cv4_val) <= kCvNoiseThresholdVolts) {
-        cv4_val = 0.0f;
-      }
-      cv4_volts_ = Clamp(cv4_val, -5.0f, 5.0f);
-      chord_input_changed = true;
-    }
-    if (chord_input_changed) {
-      float combined = Clamp(chord_knob_val_ + (cv4_volts_ / kCv4FullSpanVolts),
-                             0.0f, 1.0f);
-      float shaped = ShapeChordControl(combined);
-      size_t new_chord = static_cast<size_t>(shaped * kNumChords);
-      if (new_chord >= kNumChords) {
-        new_chord = kNumChords - 1;
-      }
-      if (new_chord != chord_index_) {
-        chord_index_ = new_chord;
-        changed = true;
-      }
+    // Knob 4 (CV_4): tuning trim adding 0 .. +1 semitone (+1/12 V) over its
+    // full travel starting on the 2nd note of a chord (0-indexed steps 1..4).
+    float tune_val = 0.0f;
+    if (tune_knob_.GetCalibratedValueAndIndicateChange(&tune_val) || force_update) {
+      tune_val = Clamp(tune_val, 0.0f, 1.0f);
+      tune_offset_v_ = tune_val * kTuneMaxVolts;
+      changed = true;
     }
 
     if (changed && !force_update) {
@@ -620,8 +709,7 @@ class GCCA {
     }
   }
 
-  const uint32_t min_interval_ms_;
-  const uint32_t max_interval_ms_;
+  const uint32_t loop_interval_ms_;
   const uint32_t trig_length_ms_;
 
   bool running_;
@@ -629,20 +717,19 @@ class GCCA {
   int octave_;
   size_t chord_index_;
   size_t current_step_;
-  uint32_t step_interval_ms_;
   uint32_t last_note_time_ms_;
   float last_voltage_;
   float chord_knob_val_;
-  float cv4_volts_;
+  float cv1_volts_;
+  float tune_offset_v_;
   uint32_t breath_start_ms_;
   uint32_t last_breath_update_ms_;
 
-  Knob notes_knob_;
-  Knob speed_knob_;
-  Knob octave_knob_;
   Knob chord_knob_;
-  CVIn cv_in4_;
-  Transcaler speed_scaler_;
+  CVIn cv_in1_;
+  Knob octave_knob_;
+  Knob notes_knob_;
+  Knob tune_knob_;
 
   CVOut cv_out_;
   InGate gate_in_;

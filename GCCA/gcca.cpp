@@ -19,8 +19,7 @@ int main(void) {
   OnOffPushButton button;
 
   gcca::State state;
-  gcca::GCCA app(gcca::kDefaultMinIntervalMs,
-                 gcca::kDefaultMaxIntervalMs,
+  gcca::GCCA app(gcca::kDefaultLoopIntervalMs,
                  gcca::kDefaultTrigLengthMs);
   app.SetLED(&led);
 
@@ -42,7 +41,11 @@ int main(void) {
     state.Report();
 
     // Every second, indicate we're alive and the operating mode we're in.
-    LOG_INFO_EVERY_MS(1000, "Alive [%s]", state.GetStateAsString());
+    // LOG_INFO_EVERY_MS(1000, "Alive [%s]", state.GetStateAsString());
+
+    // Keep this ~1ms pacing delay: daisy::Switch::Debounce() shifts its
+    // debounce register on every call and expects ~1kHz polling; without it,
+    // OnOffPushButton's press/hold detection breaks.
     System::Delay(0);
   }
 }
