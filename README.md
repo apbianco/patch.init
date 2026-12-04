@@ -121,10 +121,12 @@ each time a note plays.
   maximum).
 - **Knob 3 (`CV_3`)**: Number of notes to play (`0` = muted/no notes .. `5` =
   full chord).
-- **Knob 4 (`CV_4`)**: Active in **Tuning Mode** only. Adds `0` to `+1`
-  semitone (`0` to `+0.08333V` / `+100` cents) to the last active note
-  (step `num_notes`), remembering each step's trim across note-count changes
-  and applying it continuously during playback.
+- **Knob 4 (`CV_4`)**:
+  - **Normal mode**: Selects the chromatic root note within the chosen octave,
+    one semitone at a time (`C` through `B`).
+  - **Tuning mode**: Adds `0` to `+1` semitone (`0` to `+0.08333V` / `+100`
+    cents) to the last active note (step `num_notes`), remembering each step's
+    trim across note-count changes and applying it continuously during playback.
 - **Toggle Switch**: Up = advance one note per Gate In 1 pulse; Down = loop
   automatically at a fixed interval (`500ms` default).
 - **Push Button**: Always starts running on power-up. **Long press (>1s)**
