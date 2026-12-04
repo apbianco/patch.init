@@ -121,14 +121,17 @@ each time a note plays.
   maximum).
 - **Knob 3 (`CV_3`)**: Number of notes to play (`0` = muted/no notes .. `5` =
   full chord).
-- **Knob 4 (`CV_4`)**: Tuning trim adding `0` to `+1` semitone (`0` to
-  `+0.08333V` / `+100` cents) across its full travel starting on the 2nd note
-  of a chord (steps 2–5).
+- **Knob 4 (`CV_4`)**: Active in **Tuning Mode** only. Adds `0` to `+1`
+  semitone (`0` to `+0.08333V` / `+100` cents) to the last active note
+  (step `num_notes`), remembering each step's trim across note-count changes
+  and applying it continuously during playback.
 - **Toggle Switch**: Up = advance one note per Gate In 1 pulse; Down = loop
   automatically at a fixed interval (`500ms` default).
-- **Push Button**: Start / Stop toggle. The system boots in stopped mode with
-  the faceplate LED breathing smoothly at `0.5 Hz` (2s period); pressing the
-  button starts emitting notes, and pressing it again stops playback.
+- **Push Button**: Always starts running on power-up. **Long press (>1s)**
+  toggles **Tuning Mode** (the LED flashes rapidly while holding, then
+  illuminates proportionally to the active last note's trim while in tuning
+  mode; long press again to exit). **Short press** resets the sequence to step
+  1 in normal play mode.
 
 ## Gate/
 

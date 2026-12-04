@@ -9,17 +9,21 @@
 //   - Knob 2 (KNOB_2 / CV_2): Base octave / root selection (C0 = 0V .. C5 = 5V)
 //   - Knob 3 (KNOB_3 / CV_3): Number of notes to play in the chord sequence
 //                      (0 = no notes played .. kMaxNotes = 5 notes)
-//   - Knob 4 (KNOB_4 / CV_4): Tuning trim adding 0 .. +1 semitone (0 .. +1/12 V)
-//                      starting on the 2nd note of a chord (steps 2..5)
+//   - Knob 4 (KNOB_4 / CV_4): In TUNING mode, adjusts 0 .. +1 semitone
+//                      (0 .. +1/12 V) for the last active note (step num_notes)
+//                      and remembers the trim per step across note-count changes.
+//                      Ignored outside TUNING mode.
 //   - Toggle Switch:   UP   = Gate-controlled (advance on Gate In 1 rising edge)
 //                      DOWN = Auto-loop at fixed loop_interval_ms (default 500ms)
-//   - Push Button:     Start / Stop toggle (boots in STOPPED mode with the
-//                      faceplate LED pulsing smoothly at 0.5 Hz)
-//   - Gate In 1:       External clock/trigger input (active when running & toggle UP)
+//   - Push Button:     Long press (>1s) toggles TUNING mode; short press resets
+//                      sequence to step 0 (normal mode). Always starts running
+//                      on power-up.
+//   - Gate In 1:       External clock/trigger input (active when toggle is UP)
 //   - Gate Out 1:      Emits a 10ms trigger pulse each time a note is played
 //   - CV Out 1:        1V/oct pitch CV output (0.0V .. 5.0V)
-//   - Faceplate LED:   Flashes on boot, breathes at 0.5 Hz when stopped, and
-//                      pulses with each played note when running
+//   - Faceplate LED:   Flashes on boot, mirrors note triggers in normal mode,
+//                      and illuminates proportionally to the last note's trim
+//                      in TUNING mode (flashes rapidly during >1s button hold)
 
 #ifndef GCCA_H
 #define GCCA_H
@@ -54,11 +58,8 @@ constexpr int kMaxOctave = 5;
 constexpr uint32_t kDefaultLoopIntervalMs = 500;
 constexpr uint32_t kDefaultTrigLengthMs   = 10;
 
-// Stopped-mode LED breathing parameters (0.5 Hz = 2000ms full period).
-constexpr uint32_t kStoppedBreathPeriodMs = 2000;
-constexpr uint32_t kStoppedBreathUpdateMs = 10;
-constexpr float    kLedMaxVolts           = 5.0f;
-constexpr float    kTwoPi                 = 6.28318530717958647692f;
+// Maximum LED control voltage (mapped to full brightness by util/led.h).
+constexpr float kLedMaxVolts = 5.0f;
 
 // Convert a semitone offset into a 1V/oct voltage offset.
 constexpr float SemitonesToVolts(int semitones) {
@@ -92,9 +93,8 @@ constexpr float CalibratePitchVolts(float nominal_v) {
   return kCalCenterVolts + delta * scale;
 }
 
-// Knob 4 (CV_4) tuning offset applied starting on the 2nd note of a chord (steps 1..4).
-constexpr size_t kTuneStartStep = 1;
-constexpr float  kTuneMaxVolts  = SemitonesToVolts(1); // +1 semitone (+1/12 V)
+// Knob 4 (CV_4) tuning trim range in TUNING mode (0 .. +1 semitone / +100c).
+constexpr float kTuneMaxVolts = SemitonesToVolts(1);
 
 // CV In 1 bipolar modulation parameters (-5V .. +5V added to Knob 1).
 constexpr float kCvNoiseThresholdVolts = 0.05f;
@@ -270,14 +270,14 @@ constexpr size_t kNumChords = sizeof(kChordTable) / sizeof(kChordTable[0]);
 class State {
  public:
   enum StateValue {
-    STOPPED,
     GATE_CONTROLLED,
     AUTO_LOOP,
+    TUNING,
   };
 
   State() :
-    state_(STOPPED),
-    prev_(STOPPED),
+    state_(GATE_CONTROLLED),
+    prev_(GATE_CONTROLLED),
     reported_(false),
     last_transition_ms_(System::GetNow()),
     prev_duration_ms_(0) {}
@@ -319,12 +319,12 @@ class State {
 
   static const char *StateValueToString(StateValue v) {
     switch (v) {
-    case STOPPED:
-      return "STOPPED";
     case GATE_CONTROLLED:
       return "GATE_CONTROLLED";
     case AUTO_LOOP:
       return "AUTO_LOOP";
+    case TUNING:
+      return "TUNING";
     }
     return "???";
   }
@@ -337,7 +337,8 @@ class GCCA {
        uint32_t trig_length_ms   = kDefaultTrigLengthMs) :
     loop_interval_ms_(loop_interval_ms),
     trig_length_ms_(trig_length_ms),
-    running_(false),
+    tuning_mode_(false),
+    prev_auto_loop_(false),
     num_notes_(0),
     octave_(kMinOctave),
     chord_index_(0),
@@ -346,9 +347,7 @@ class GCCA {
     last_voltage_(0.0f),
     chord_knob_val_(0.0f),
     cv1_volts_(0.0f),
-    tune_offset_v_(0.0f),
-    breath_start_ms_(0),
-    last_breath_update_ms_(0),
+    note_tune_v_{},
     chord_knob_(CreateKnob1()),
     cv_in1_(CreateCVIn1()),
     octave_knob_(CreateKnob2()),
@@ -363,25 +362,33 @@ class GCCA {
     debug_(false) {}
 
   // Post-hardware initialization. Must be called after InitHardware().
-  // Boots in STOPPED mode until Start() / ToggleRunning() is invoked.
+  // Always starts running immediately on power-up.
   bool Init(State *state = nullptr) {
     gate_in_.Init();
     gate_out_.Init();
     toggle_.Init();
 
+    for (size_t i = 0; i < kMaxNotes; ++i) {
+      note_tune_v_[i] = 0.0f;
+    }
+    tuning_mode_ = false;
     ReadKnobs(/* force_update= */true);
+    // Snapshot Knob 4 resting position so entering tuning mode later
+    // waits until Knob 4 actually moves before modifying a saved trim.
+    tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
+
+    prev_auto_loop_ = toggle_.IsDown();
     uint32_t now = System::GetNow();
-    running_ = false;
-    last_note_time_ms_ = now;
-    breath_start_ms_ = now;
-    last_breath_update_ms_ = now - kStoppedBreathUpdateMs;
-    float initial_v = Clamp(CalibratePitchVolts(static_cast<float>(octave_)),
+    last_note_time_ms_ = prev_auto_loop_ ? (now - loop_interval_ms_) : now;
+
+    float initial_v = Clamp(CalibratePitchVolts(static_cast<float>(octave_)) + note_tune_v_[0],
                             kMinCvOutVolts, kMaxCvOutVolts);
     cv_out_.SetVoltage(initial_v);
     last_voltage_ = initial_v;
 
     if (state != nullptr) {
-      state->AdvanceTo(State::STOPPED);
+      state->AdvanceTo(prev_auto_loop_ ? State::AUTO_LOOP
+                                       : State::GATE_CONTROLLED);
     }
     return true;
   }
@@ -401,55 +408,58 @@ class GCCA {
     }
   }
 
-  // Start emitting notes (beginning from step 0).
-  void Start(State *state = nullptr) {
-    if (running_) {
+  // Enter TUNING mode: Knob 4 adjusts the last active note (num_notes_ - 1)
+  // once moved, and the LED illuminates proportionally to that adjustment.
+  void EnterTuningMode(State *state = nullptr) {
+    if (tuning_mode_) {
       return;
     }
-    running_ = true;
-    current_step_ = 0;
-    if (led_ != nullptr) {
-      led_->Off();
-      led_is_on_ = false;
-    }
-    State::StateValue target_mode =
-      toggle_.IsUp() ? State::GATE_CONTROLLED : State::AUTO_LOOP;
-    if (target_mode == State::AUTO_LOOP) {
-      // Emit the first note immediately when starting in auto-loop mode.
-      last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
-    }
+    tuning_mode_ = true;
+    // Snapshot Knob 4 so saved trims are preserved until Knob 4 actually moves.
+    tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
+    UpdateTuningLed();
     if (state != nullptr) {
-      state->AdvanceTo(target_mode);
+      state->AdvanceTo(State::TUNING);
     }
-    LOG_INFO("GCCA started");
-    Print();
-  }
-
-  // Stop emitting notes and resume the 0.5 Hz stopped-mode LED pulse.
-  void Stop(State *state = nullptr) {
-    if (!running_) {
-      return;
-    }
-    running_ = false;
-    uint32_t now = System::GetNow();
-    breath_start_ms_ = now;
-    last_breath_update_ms_ = now - kStoppedBreathUpdateMs;
-    if (state != nullptr) {
-      state->AdvanceTo(State::STOPPED);
-    }
-    LOG_INFO("GCCA stopped");
-  }
-
-  // Toggle between STOPPED and running states.
-  void ToggleRunning(State *state = nullptr) {
-    if (running_) {
-      Stop(state);
+    if (num_notes_ > 0) {
+      size_t target_step = num_notes_ - 1;
+      LOG_INFO("Entered TUNING mode (target step %u/%u, current=+%sc)",
+               static_cast<unsigned int>(target_step + 1),
+               static_cast<unsigned int>(num_notes_),
+               f2a(note_tune_v_[target_step] * 1200.0f));
     } else {
-      Start(state);
+      LOG_INFO("Entered TUNING mode (muted: notes=0)");
     }
   }
 
-  bool IsRunning() const { return running_; }
+  // Exit TUNING mode: preserve all captured per-step trims and return the LED
+  // to normal trigger mirroring.
+  void ExitTuningMode(State *state = nullptr) {
+    if (!tuning_mode_) {
+      return;
+    }
+    tuning_mode_ = false;
+    MaybeOnOffLed(led_, false);
+    MaybeMemorizeLed(led_);
+    led_is_on_ = false;
+    if (state != nullptr) {
+      state->AdvanceTo(toggle_.IsDown() ? State::AUTO_LOOP
+                                        : State::GATE_CONTROLLED);
+    }
+    LOG_INFO("Exited TUNING mode");
+    PrintTuningTable();
+  }
+
+  // Toggle between normal playback and TUNING mode (triggered by long press).
+  void ToggleTuningMode(State *state = nullptr) {
+    if (tuning_mode_) {
+      ExitTuningMode(state);
+    } else {
+      EnterTuningMode(state);
+    }
+  }
+
+  bool IsTuningMode() const { return tuning_mode_; }
 
   // Reset the arpeggiator step back to the first note of the current chord.
   void ResetSequence() {
@@ -462,38 +472,33 @@ class GCCA {
     ReadKnobs(/* force_update= */false);
 
     // Always poll Gate In 1 so edge detection stays synchronized across
-    // start/stop and mode switches.
+    // mode switches.
     Gate_::State gate_state = Gate_::OFF;
     bool gate_changed = gate_in_.GetStateIfChange(&gate_state);
 
-    // Always service Gate Out 1 so any active 10ms pulse finishes cleanly
-    // even if stopped mid-pulse.
-    gate_out_.UpdatePulse();
-
-    if (!running_) {
-      if (state != nullptr) {
-        state->AdvanceTo(State::STOPPED);
-      }
-      UpdateStoppedLedBreath();
-      return;
-    }
-
-    // Update operating mode from the 2-position toggle switch:
-    //   UP   -> GATE_CONTROLLED (advance on Gate In 1 rising edge)
-    //   DOWN -> AUTO_LOOP (loop automatically at fixed loop_interval_ms_)
-    State::StateValue target_mode =
-      toggle_.IsUp() ? State::GATE_CONTROLLED : State::AUTO_LOOP;
-    bool mode_changed = (state != nullptr && state->GetState() != target_mode);
-    if (mode_changed) {
-      state->AdvanceTo(target_mode);
-      if (target_mode == State::AUTO_LOOP) {
+    // Determine playback trigger source from the 2-position toggle switch:
+    //   UP   -> Gate-controlled (advance on Gate In 1 rising edge)
+    //   DOWN -> Auto-loop at fixed loop_interval_ms_
+    bool auto_loop = toggle_.IsDown();
+    if (auto_loop != prev_auto_loop_) {
+      prev_auto_loop_ = auto_loop;
+      if (auto_loop) {
         // Trigger promptly when switching into auto-loop mode.
         last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
       }
     }
 
+    if (state != nullptr) {
+      if (tuning_mode_) {
+        state->AdvanceTo(State::TUNING);
+      } else {
+        state->AdvanceTo(auto_loop ? State::AUTO_LOOP
+                                   : State::GATE_CONTROLLED);
+      }
+    }
+
     if (num_notes_ > 0) {
-      if (target_mode == State::GATE_CONTROLLED) {
+      if (!auto_loop) {
         if (gate_changed && gate_state == Gate_::ON) {
           PlayNextNote();
         }
@@ -503,12 +508,12 @@ class GCCA {
           PlayNextNote();
         }
       }
-    } else if (target_mode == State::GATE_CONTROLLED &&
-               gate_changed && gate_state == Gate_::ON) {
+    } else if (!auto_loop && gate_changed && gate_state == Gate_::ON) {
       LOG_INFO("Gate In 1 received (muted: notes=0)");
     }
 
-    // Service the 10ms trigger pulse on Gate Out 1 and mirror it to the LED.
+    // Service the 10ms trigger pulse on Gate Out 1 and mirror it to the LED
+    // in normal playback mode (in TUNING mode, LED reflects the active trim).
     gate_out_.UpdatePulse();
     SyncLedToGateOut();
   }
@@ -525,7 +530,7 @@ class GCCA {
 
     const Chord &chord = kChordTable[chord_index_];
     float raw_voltage = static_cast<float>(octave_) + chord.notes_v[current_step_];
-    float tune_v = (current_step_ >= kTuneStartStep) ? tune_offset_v_ : 0.0f;
+    float tune_v = note_tune_v_[current_step_];
     float calibrated_voltage = CalibratePitchVolts(raw_voltage) + tune_v;
     float clamped_voltage = Clamp(calibrated_voltage, kMinCvOutVolts, kMaxCvOutVolts);
 
@@ -568,11 +573,24 @@ class GCCA {
     current_step_ = (current_step_ + 1) % num_notes_;
   }
 
+  void PrintTuningTable() const {
+#ifdef LOG_ON
+    char buf[160];
+    int pos = snprintf(buf, sizeof(buf), "Tunes [c]:");
+    for (size_t i = 0; i < kMaxNotes && pos > 0 && static_cast<size_t>(pos) < sizeof(buf); ++i) {
+      pos += snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos),
+                      " %u:+%s",
+                      static_cast<unsigned int>(i + 1),
+                      f2a(note_tune_v_[i] * 1200.0f));
+    }
+    LOG_INFO("%s", buf);
+#endif
+  }
+
   void Print() const {
     LOG_INFO("GCCA [%s]: chord=%s (%u/%u), notes=%u/%u, oct=C%d, "
-             "interval=%lums, trig=%lums, step=%u, cv=%sV, cv1=%sV, "
-             "tune=+%sc (+%sV)",
-             running_ ? "RUNNING" : "STOPPED",
+             "interval=%lums, trig=%lums, step=%u, cv=%sV, cv1=%sV",
+             tuning_mode_ ? "TUNING" : "PLAY",
              kChordTable[chord_index_].name,
              static_cast<unsigned int>(chord_index_ + 1),
              static_cast<unsigned int>(kNumChords),
@@ -583,9 +601,7 @@ class GCCA {
              static_cast<unsigned long>(trig_length_ms_),
              static_cast<unsigned int>(current_step_),
              f2a(last_voltage_),
-             f2a(cv1_volts_),
-             f2a(tune_offset_v_ * 1200.0f),
-             f2a(tune_offset_v_));
+             f2a(cv1_volts_));
   }
 
  private:
@@ -659,17 +675,32 @@ class GCCA {
         if (was_silent && num_notes_ > 0) {
           last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
         }
+        if (tuning_mode_) {
+          // Protect existing trims until Knob 4 is physically moved, and
+          // display the new last note's saved trim on the LED.
+          tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
+          UpdateTuningLed();
+        }
         changed = true;
       }
     }
 
-    // Knob 4 (CV_4): tuning trim adding 0 .. +1 semitone (+1/12 V) over its
-    // full travel starting on the 2nd note of a chord (0-indexed steps 1..4).
-    float tune_val = 0.0f;
-    if (tune_knob_.GetCalibratedValueAndIndicateChange(&tune_val) || force_update) {
-      tune_val = Clamp(tune_val, 0.0f, 1.0f);
-      tune_offset_v_ = tune_val * kTuneMaxVolts;
-      changed = true;
+    // Knob 4 (CV_4): active ONLY in TUNING mode. Adjusts 0 .. +1 semitone
+    // (+1/12 V) for the last active note (step num_notes_ - 1) once turned,
+    // keeping previously captured trims for all other steps intact.
+    if (tuning_mode_ && num_notes_ > 0 && !force_update) {
+      float tune_val = 0.0f;
+      if (tune_knob_.GetCalibratedValueAndIndicateChange(&tune_val)) {
+        tune_val = Clamp(tune_val, 0.0f, 1.0f);
+        size_t target_step = num_notes_ - 1;
+        note_tune_v_[target_step] = tune_val * kTuneMaxVolts;
+        UpdateTuningLed();
+        LOG_INFO("Tune step %u/%u: +%sc (+%sV)",
+                 static_cast<unsigned int>(target_step + 1),
+                 static_cast<unsigned int>(num_notes_),
+                 f2a(note_tune_v_[target_step] * 1200.0f),
+                 f2a(note_tune_v_[target_step]));
+      }
     }
 
     if (changed && !force_update) {
@@ -677,42 +708,34 @@ class GCCA {
     }
   }
 
-  void UpdateStoppedLedBreath() {
-    if (led_ == nullptr) {
-      return;
+  void UpdateTuningLed() {
+    if (num_notes_ == 0) {
+      MaybeOnOffLed(led_, false);
+    } else {
+      size_t target_step = num_notes_ - 1;
+      float norm = Clamp(note_tune_v_[target_step] / kTuneMaxVolts, 0.0f, 1.0f);
+      MaybeSetVoltageLed(led_, norm * kLedMaxVolts);
     }
-    uint32_t now = System::GetNow();
-    if (now - last_breath_update_ms_ < kStoppedBreathUpdateMs) {
-      return;
-    }
-    last_breath_update_ms_ = now;
-    uint32_t elapsed_ms = (now - breath_start_ms_) % kStoppedBreathPeriodMs;
-    float phase = static_cast<float>(elapsed_ms) /
-                  static_cast<float>(kStoppedBreathPeriodMs);
-    // Smooth 0.5 Hz raised-cosine intensity sweep: 0.0 -> 1.0 -> 0.0.
-    float intensity = 0.5f * (1.0f - std::cos(kTwoPi * phase));
-    led_->SetVoltage(intensity * kLedMaxVolts);
+    // Memorize so OnOffPushButton restores this brightness after button release.
+    MaybeMemorizeLed(led_);
   }
 
   void SyncLedToGateOut() {
-    if (led_ == nullptr) {
+    if (tuning_mode_) {
       return;
     }
     bool gate_high = (gate_out_.GetState() == Gate_::ON);
     if (gate_high != led_is_on_) {
       led_is_on_ = gate_high;
-      if (led_is_on_) {
-        led_->On();
-      } else {
-        led_->Off();
-      }
+      MaybeOnOffLed(led_, led_is_on_);
     }
   }
 
   const uint32_t loop_interval_ms_;
   const uint32_t trig_length_ms_;
 
-  bool running_;
+  bool tuning_mode_;
+  bool prev_auto_loop_;
   size_t num_notes_;
   int octave_;
   size_t chord_index_;
@@ -721,9 +744,7 @@ class GCCA {
   float last_voltage_;
   float chord_knob_val_;
   float cv1_volts_;
-  float tune_offset_v_;
-  uint32_t breath_start_ms_;
-  uint32_t last_breath_update_ms_;
+  float note_tune_v_[kMaxNotes];
 
   Knob chord_knob_;
   CVIn cv_in1_;

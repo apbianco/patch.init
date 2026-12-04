@@ -17,6 +17,7 @@ int main(void) {
   led.BlockBlink(3, 100);
 
   OnOffPushButton button;
+  button.SetLED(&led);
 
   gcca::State state;
   gcca::GCCA app(gcca::kDefaultLoopIntervalMs,
@@ -32,7 +33,11 @@ int main(void) {
   while (true) {
     OnOffPushButton::State button_state;
     if (button.GetStateIfChanged(&button_state)) {
-      app.ToggleRunning(&state);
+      if (button_state.long_press) {
+        app.ToggleTuningMode(&state);
+      } else if (!app.IsTuningMode()) {
+        app.ResetSequence();
+      }
     }
 
     app.Process(&state);
