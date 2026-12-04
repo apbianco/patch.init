@@ -10,16 +10,18 @@
 //   - Knob 3 (KNOB_3 / CV_3): Number of notes to play in the chord sequence
 //                      (0 = no notes played .. kMaxNotes = 5 notes)
 //   - Knob 4 (KNOB_4 / CV_4):
-//                      Normal mode: Chromatic root note within the selected
-//                      octave (C, C#, D, Eb, E, F, F#, G, G#, A, Bb, B).
+//                      Normal mode: Root note within the selected octave —
+//                      either 12 chromatic semitones (C..B) or 7 natural notes
+//                      (C, D, E, F, G, A, B), toggled by a short button press.
 //                      TUNING mode: Adjusts 0 .. +1 semitone (0 .. +1/12 V)
 //                      for the last active note (step num_notes) and remembers
 //                      the trim per step across note-count changes.
 //   - Toggle Switch:   UP   = Gate-controlled (advance on Gate In 1 rising edge)
 //                      DOWN = Auto-loop at fixed loop_interval_ms (default 500ms)
-//   - Push Button:     Long press (>1s) toggles TUNING mode; short press resets
-//                      sequence to step 0 (normal mode). Always starts running
-//                      on power-up.
+//   - Push Button:     Short press toggles Knob 4 root scale between 12
+//                      chromatic semitones (2 flashes) and 7 natural notes
+//                      (1 flash). Long press (>1s) toggles TUNING mode. Always
+//                      starts running on power-up.
 //   - Gate In 1:       External clock/trigger input (active when toggle is UP)
 //   - Gate Out 1:      Emits a 10ms trigger pulse each time a note is played
 //   - CV Out 1:        1V/oct pitch CV output (0.0V .. 5.0V)
@@ -62,9 +64,20 @@ constexpr const char *kNoteNames[kNumSemitonesPerOctave] = {
   "C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B"
 };
 
+// Root-note scale modes for Knob 4 in normal playback mode.
+enum class RootScale {
+  CHROMATIC, // 12 semitones: C, C#, D, Eb, E, F, F#, G, G#, A, Bb, B
+  NATURAL,   // 7 natural notes: C, D, E, F, G, A, B
+};
+
+constexpr int kNaturalRootSemitones[] = { 0, 2, 4, 5, 7, 9, 11 };
+constexpr size_t kNumNaturalRoots =
+    sizeof(kNaturalRootSemitones) / sizeof(kNaturalRootSemitones[0]);
+
 // Default timing parameters (milliseconds).
 constexpr uint32_t kDefaultLoopIntervalMs = 500;
 constexpr uint32_t kDefaultTrigLengthMs   = 10;
+constexpr uint32_t kModeFlashHalfPeriodMs = 80;
 
 // Maximum LED control voltage (mapped to full brightness by util/led.h).
 constexpr float kLedMaxVolts = 5.0f;
@@ -344,6 +357,7 @@ class GCCA {
     trig_length_ms_(trig_length_ms),
     tuning_mode_(false),
     prev_auto_loop_(false),
+    root_scale_(RootScale::CHROMATIC),
     num_notes_(0),
     octave_(kMinOctave),
     root_semitone_(0),
@@ -365,6 +379,9 @@ class GCCA {
     toggle_(),
     led_(nullptr),
     led_is_on_(false),
+    led_flash_remaining_(0),
+    led_flash_phase_on_(false),
+    led_flash_last_ms_(0),
     debug_(false) {}
 
   // Post-hardware initialization. Must be called after InitHardware().
@@ -419,6 +436,7 @@ class GCCA {
       return;
     }
     tuning_mode_ = true;
+    led_flash_remaining_ = 0;
     // Snapshot Knob 4 so saved trims are preserved until Knob 4 actually moves.
     root_tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
     UpdateTuningLed();
@@ -466,6 +484,26 @@ class GCCA {
   }
 
   bool IsTuningMode() const { return tuning_mode_; }
+
+  // Toggle Knob 4 root-note scale between 12 chromatic semitones (C..B,
+  // 2 LED flashes) and 7 natural notes (C, D, E, F, G, A, B, 1 LED flash).
+  void ToggleRootScale() {
+    root_scale_ = (root_scale_ == RootScale::CHROMATIC)
+                    ? RootScale::NATURAL
+                    : RootScale::CHROMATIC;
+    root_semitone_ = MapKnobToRootSemitone(root_tune_knob_.GetCalibratedValue());
+    bool is_chromatic = (root_scale_ == RootScale::CHROMATIC);
+    size_t note_count = is_chromatic
+                          ? static_cast<size_t>(kNumSemitonesPerOctave)
+                          : kNumNaturalRoots;
+    size_t flash_count = is_chromatic ? 2 : 1;
+    StartLedFlash(flash_count);
+    LOG_INFO("Root scale -> %s (%u notes, root=%s%d)",
+             is_chromatic ? "CHROMATIC" : "NATURAL",
+             static_cast<unsigned int>(note_count),
+             kNoteNames[root_semitone_],
+             octave_);
+  }
 
   // Reset the arpeggiator step back to the first note of the current chord.
   void ResetSequence() {
@@ -518,10 +556,12 @@ class GCCA {
       LOG_INFO("Gate In 1 received (muted: notes=0)");
     }
 
-    // Service the 10ms trigger pulse on Gate Out 1 and mirror it to the LED
-    // in normal playback mode (in TUNING mode, LED reflects the active trim).
+    // Service the 10ms trigger pulse on Gate Out 1 and update the LED
+    // (rapid mode-flash indicator takes priority over trigger mirroring).
     gate_out_.UpdatePulse();
-    SyncLedToGateOut();
+    if (!UpdateLedFlash()) {
+      SyncLedToGateOut();
+    }
   }
 
   // Play the current note in the chord sequence, emit the 10ms trigger pulse
@@ -597,7 +637,7 @@ class GCCA {
   }
 
   void Print() const {
-    LOG_INFO("GCCA [%s]: chord=%s (%u/%u), notes=%u/%u, root=%s%d, "
+    LOG_INFO("GCCA [%s]: chord=%s (%u/%u), notes=%u/%u, root=%s%d (%u-note), "
              "interval=%lums, trig=%lums, step=%u, cv=%sV, cv1=%sV",
              tuning_mode_ ? "TUNING" : "PLAY",
              kChordTable[chord_index_].name,
@@ -607,6 +647,10 @@ class GCCA {
              static_cast<unsigned int>(kMaxNotes),
              kNoteNames[root_semitone_],
              octave_,
+             static_cast<unsigned int>(
+               (root_scale_ == RootScale::CHROMATIC)
+                 ? static_cast<size_t>(kNumSemitonesPerOctave)
+                 : kNumNaturalRoots),
              static_cast<unsigned long>(loop_interval_ms_),
              static_cast<unsigned long>(trig_length_ms_),
              static_cast<unsigned int>(current_step_),
@@ -718,11 +762,7 @@ class GCCA {
     } else {
       float root_val = 0.0f;
       if (root_tune_knob_.GetCalibratedValueAndIndicateChange(&root_val) || force_update) {
-        root_val = Clamp(root_val, 0.0f, 1.0f);
-        int new_root = static_cast<int>(root_val * kNumSemitonesPerOctave);
-        if (new_root >= kNumSemitonesPerOctave) {
-          new_root = kNumSemitonesPerOctave - 1;
-        }
+        int new_root = MapKnobToRootSemitone(root_val);
         if (new_root != root_semitone_) {
           root_semitone_ = new_root;
           changed = true;
@@ -733,6 +773,55 @@ class GCCA {
     if (changed && !force_update) {
       Print();
     }
+  }
+
+  int MapKnobToRootSemitone(float knob_val) const {
+    knob_val = Clamp(knob_val, 0.0f, 1.0f);
+    if (root_scale_ == RootScale::CHROMATIC) {
+      int idx = static_cast<int>(knob_val * kNumSemitonesPerOctave);
+      if (idx >= kNumSemitonesPerOctave) {
+        idx = kNumSemitonesPerOctave - 1;
+      }
+      return idx;
+    }
+    size_t idx = static_cast<size_t>(knob_val * kNumNaturalRoots);
+    if (idx >= kNumNaturalRoots) {
+      idx = kNumNaturalRoots - 1;
+    }
+    return kNaturalRootSemitones[idx];
+  }
+
+  void StartLedFlash(size_t count) {
+    if (count == 0) {
+      return;
+    }
+    led_flash_remaining_ = count;
+    led_flash_phase_on_ = true;
+    led_flash_last_ms_ = System::GetNow();
+    MaybeOnOffLed(led_, true);
+  }
+
+  // Non-blocking rapid LED flasher; returns true while a flash sequence is active.
+  bool UpdateLedFlash() {
+    if (led_flash_remaining_ == 0) {
+      return false;
+    }
+    uint32_t now = System::GetNow();
+    if (now - led_flash_last_ms_ >= kModeFlashHalfPeriodMs) {
+      led_flash_last_ms_ = now;
+      if (led_flash_phase_on_) {
+        led_flash_phase_on_ = false;
+        MaybeOnOffLed(led_, false);
+        led_flash_remaining_--;
+        if (led_flash_remaining_ == 0) {
+          led_is_on_ = false;
+        }
+      } else {
+        led_flash_phase_on_ = true;
+        MaybeOnOffLed(led_, true);
+      }
+    }
+    return true;
   }
 
   void UpdateTuningLed() {
@@ -748,7 +837,7 @@ class GCCA {
   }
 
   void SyncLedToGateOut() {
-    if (tuning_mode_) {
+    if (tuning_mode_ || led_flash_remaining_ > 0) {
       return;
     }
     bool gate_high = (gate_out_.GetState() == Gate_::ON);
@@ -763,6 +852,7 @@ class GCCA {
 
   bool tuning_mode_;
   bool prev_auto_loop_;
+  RootScale root_scale_;
   size_t num_notes_;
   int octave_;
   int root_semitone_;
@@ -787,6 +877,9 @@ class GCCA {
 
   LED *led_;
   bool led_is_on_;
+  size_t led_flash_remaining_;
+  bool led_flash_phase_on_;
+  uint32_t led_flash_last_ms_;
   bool debug_;
 };
 

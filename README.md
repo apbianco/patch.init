@@ -122,18 +122,19 @@ each time a note plays.
 - **Knob 3 (`CV_3`)**: Number of notes to play (`0` = muted/no notes .. `5` =
   full chord).
 - **Knob 4 (`CV_4`)**:
-  - **Normal mode**: Selects the chromatic root note within the chosen octave,
-    one semitone at a time (`C` through `B`).
+  - **Normal mode**: Selects the root note within the chosen octave — either
+    all **12 chromatic semitones** (`C` through `B`) or the **7 natural notes**
+    (`C, D, E, F, G, A, B`), toggled by a short push-button press.
   - **Tuning mode**: Adds `0` to `+1` semitone (`0` to `+0.08333V` / `+100`
     cents) to the last active note (step `num_notes`), remembering each step's
     trim across note-count changes and applying it continuously during playback.
 - **Toggle Switch**: Up = advance one note per Gate In 1 pulse; Down = loop
   automatically at a fixed interval (`500ms` default).
-- **Push Button**: Always starts running on power-up. **Long press (>1s)**
-  toggles **Tuning Mode** (the LED flashes rapidly while holding, then
-  illuminates proportionally to the active last note's trim while in tuning
-  mode; long press again to exit). **Short press** resets the sequence to step
-  1 in normal play mode.
+- **Push Button**: Always starts running on power-up. **Short press** (in
+  normal mode) toggles Knob 4 between 12 chromatic semitones (**2 flashes**)
+  and 7 natural root notes (**1 flash**). **Long press (>1s)** toggles **Tuning
+  Mode** (the LED flashes rapidly while holding, then illuminates proportionally
+  to the active last note's trim while in tuning mode; long press again to exit).
 
 ## Gate/
 

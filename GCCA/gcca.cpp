@@ -36,7 +36,7 @@ int main(void) {
       if (button_state.long_press) {
         app.ToggleTuningMode(&state);
       } else if (!app.IsTuningMode()) {
-        app.ResetSequence();
+        app.ToggleRootScale();
       }
     }
 
