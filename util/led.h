@@ -6,7 +6,8 @@
 //
 // Provides state memorization (MemorizeVoltage / RestoreMemorizedVoltage)
 // to allow sharing the LED between continuous monitoring and temporary
-// blink/flash status indications.
+// blink/flash status indications, plus null-safe Maybe*Led(LED *led, ...)
+// helpers so callers with optional LED pointers avoid repeating nullptr checks.
 
 #ifndef LED_H
 #define LED_H
@@ -99,5 +100,51 @@ public:
   bool debug_;
   Transcaler l_;
 };
+
+// Null-safe LED helpers for callers holding an optional LED pointer.
+inline void MaybeOnOffLed(LED *led, bool on, bool half = false) {
+  if (led == nullptr) {
+    return;
+  }
+  if (on) {
+    if (half) {
+      led->OnHalf();
+    } else {
+      led->On();
+    }
+  } else {
+    led->Off();
+  }
+}
+
+inline void MaybeSetVoltageLed(LED *led, float v) {
+  if (led != nullptr) {
+    led->SetVoltage(v);
+  }
+}
+
+inline void MaybeMemorizeLed(LED *led) {
+  if (led != nullptr) {
+    led->MemorizeVoltage();
+  }
+}
+
+inline void MaybeRestoreLed(LED *led) {
+  if (led != nullptr) {
+    led->RestoreMemorizedVoltage();
+  }
+}
+
+inline void MaybeAlternateLed(LED *led, float delay_ms = 500) {
+  if (led != nullptr) {
+    led->Alternate(delay_ms);
+  }
+}
+
+inline void MaybeBlockBlinkLed(LED *led, int n, float delay = 250) {
+  if (led != nullptr) {
+    led->BlockBlink(n, delay);
+  }
+}
 
 #endif  // LED_H

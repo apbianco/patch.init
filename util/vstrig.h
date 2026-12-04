@@ -89,7 +89,7 @@ class VSTrig {
 
   void SetLED(LED *led) {
     led_ = led;
-    MaybeSetLedOnOrOff(s_trigger_state_ == SD);
+    MaybeOnOffLed(led_, s_trigger_state_ == SD);
   }
 
   bool IsActive() const {
@@ -108,7 +108,7 @@ class VSTrig {
     v_trigger_.Init(in_pin_, true);
     s_trigger_.Init(out_pin_, GPIO::Mode::OUTPUT, GPIO::Pull::NOPULL);
     s_trigger_.Write(s_trigger_state_ == SU);
-    MaybeSetLedOnOrOff(false);
+    MaybeOnOffLed(led_, false);
     if (debug_) {
       LOG_INFO("System is ready");
     }
@@ -146,13 +146,13 @@ class VSTrig {
       break;
     case SD:
       s_trigger_.Write(false);
-      MaybeSetLedOnOrOff(true);
+      MaybeOnOffLed(led_, true);
       break;
     case VU:
       break;
     case SU:
       s_trigger_.Write(true);
-      MaybeSetLedOnOrOff(false);
+      MaybeOnOffLed(led_, false);
       break;
     }
   }
@@ -213,16 +213,6 @@ class VSTrig {
     case SU: return "SU"; break;
     }
     return "???";
-  }
-
-  inline void MaybeSetLedOnOrOff(bool on) {
-    if (led_ != nullptr) {
-      if (on) {
-        led_->On();
-      } else {
-        led_->Off();
-      }
-    }
   }
 
   Pin in_pin_;

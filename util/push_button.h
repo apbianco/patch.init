@@ -42,7 +42,7 @@ public:
 
   void SetLED(LED *led) {
     led_ = led;
-    led_->MemorizeVoltage();
+    MaybeMemorizeLed(led_);
   }
 
   void SetDebug() { debug_ = true; }
@@ -72,16 +72,10 @@ public:
 	time_pressed_ms_ = switch_.TimeHeldMs();
 	// If we're getting into a long press and if we've chosen to,
 	// blink the LED to indicate that.
-	if (led_ != nullptr) {
-	  if (time_pressed_ms_  > long_press_delay_ms_) {
-	    if (static_cast<int>(time_pressed_ms_) % 30 == 0) {
-	      internal_led_state_ = internal_led_state_ == OFF ? ON : OFF;
-	      if (internal_led_state_ == ON) {
-		led_->OnHalf();
-	      } else {
-		led_->Off();
-	      }
-	    }
+	if (time_pressed_ms_ > long_press_delay_ms_) {
+	  if (static_cast<int>(time_pressed_ms_) % 30 == 0) {
+	    internal_led_state_ = internal_led_state_ == OFF ? ON : OFF;
+	    MaybeOnOffLed(led_, internal_led_state_ == ON, /* half= */true);
 	  }
 	}
 	time_pressed_ms_ = switch_.TimeHeldMs();
@@ -93,9 +87,7 @@ public:
 	  long_press_ = true;
 	}
 	time_pressed_ms_ = 0.0;
-	if (led_ != nullptr) {
-	  led_->RestoreMemorizedVoltage();
-	}
+	MaybeRestoreLed(led_);
       }
       break;
     }
