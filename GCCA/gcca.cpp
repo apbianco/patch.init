@@ -35,7 +35,9 @@ int main(void) {
     if (button.GetStateIfChanged(&button_state)) {
       if (button_state.long_press) {
         app.ToggleTuningMode(&state);
-      } else if (!app.IsTuningMode()) {
+      } else if (app.IsTuningMode()) {
+        app.ResetCurrentNoteTune();
+      } else {
         app.ToggleRootScale();
       }
     }

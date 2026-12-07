@@ -112,29 +112,35 @@ Gate Controlled Chord Arpeggiator: outputs 1V/oct chord arpeggio sequences
 (up to 5 notes per chord) on CV Out 1 with a 10ms trigger pulse on Gate Out 1
 each time a note plays.
 
-- **Knob 1 & CV In 1**: Active chord selection from the built-in 24-chord
-  1V/oct table. Bipolar **CV In 1** (`-5V` to `+5V`) adds directly to Knob 1
-  (with Knob 1 at noon, `-5V` selects the first chord and `+5V` selects the
-  last) through a midpoint-centered non-linear curve that moves slowly within
-  `±1/8` of center and accelerates smoothly toward both ends.
-- **Knob 2 (`CV_2`)**: Base octave / root selection (`C0` at minimum to `C5` at
+- **Knob 1 (`CV_1`) & CV In 1**:
+  - **Normal mode**: Active chord selection from the built-in 24-chord 1V/oct
+    table. Bipolar **CV In 1** (`-5V` to `+5V`) adds directly to Knob 1 (with
+    Knob 1 at noon, `-5V` selects the first chord and `+5V` selects the last)
+    through a midpoint-centered non-linear curve that moves slowly within
+    `±1/8` of center and accelerates smoothly toward both ends.
+  - **Tuning mode**: Adjusts **`±1` semitone** (`-100` to `+100` cents, `0c` at
+    noon) for the selected note (`C0`–`B5`), remembered per semitone across all
+    chords and transpositions.
+- **Knob 2 (`CV_2`)**: Base octave selection (`C0` at minimum to `C5` at
   maximum).
 - **Knob 3 (`CV_3`)**: Number of notes to play (`0` = muted/no notes .. `5` =
-  full chord).
+  full chord; ignored in Tuning Mode).
 - **Knob 4 (`CV_4`)**:
   - **Normal mode**: Selects the root note within the chosen octave — either
     all **12 chromatic semitones** (`C` through `B`) or the **7 natural notes**
     (`C, D, E, F, G, A, B`), toggled by a short push-button press.
-  - **Tuning mode**: Adds `0` to `+1` semitone (`0` to `+0.08333V` / `+100`
-    cents) to the last active note (step `num_notes`), remembering each step's
-    trim across note-count changes and applying it continuously during playback.
+  - **Tuning mode**: Selects the semitone to tune within the current octave
+    (`C` fully CCW through `B` fully CW).
 - **Toggle Switch**: Up = advance one note per Gate In 1 pulse; Down = loop
-  automatically at a fixed interval (`500ms` default).
-- **Push Button**: Always starts running on power-up. **Short press** (in
-  normal mode) toggles Knob 4 between 12 chromatic semitones (**2 flashes**)
-  and 7 natural root notes (**1 flash**). **Long press (>1s)** toggles **Tuning
-  Mode** (the LED flashes rapidly while holding, then illuminates proportionally
-  to the active last note's trim while in tuning mode; long press again to exit).
+  automatically at a fixed interval (`500ms` default). In **Tuning Mode**, the
+  selected note pulses repeatedly at the auto-loop interval regardless of the
+  toggle switch position.
+- **Push Button**: Always starts running on power-up. **Short press** in normal
+  mode toggles Knob 4 between 12 chromatic semitones (**2 flashes**) and 7
+  natural root notes (**1 flash**); in **Tuning Mode**, a short press resets
+  the current note's trim to `0c`. **Long press (>1s)** toggles **Tuning Mode**
+  (the LED flashes rapidly while holding, then shows the current note's bipolar
+  trim brightness with half brightness = `0c`; long press again to exit).
 
 ## Gate/
 

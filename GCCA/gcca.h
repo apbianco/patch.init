@@ -1,27 +1,34 @@
 // Gate Controlled Chord Arpeggiator (GCCA) for Electrosmith patch.Init().
 //
 // Hardware mapping:
-//   - Knob 1 (KNOB_1): Active chord selection from kChordTable
+//   - Knob 1 (KNOB_1 / CV_1):
+//                      Normal mode: Active chord selection from kChordTable.
+//                      TUNING mode: Adjusts +/- 1 semitone (-100c .. +100c,
+//                      0c at noon) for the selected note (octave + semitone)
+//                      and remembers the trim per semitone across C0..B5.
 //   - CV In 1 (CV_IN_1): Bipolar (-5V .. +5V) chord modulation added directly
-//                      to Knob 1 (with Knob 1 at noon, -5V -> min, +5V -> max).
-//                      Uses a midpoint-centered non-linear curve: slow inside
-//                      midpoint +/- 1/8 ([0.375, 0.625]), accelerating outside.
-//   - Knob 2 (KNOB_2 / CV_2): Base octave / root selection (C0 = 0V .. C5 = 5V)
+//                      to Knob 1 in normal mode (with Knob 1 at noon,
+//                      -5V -> min, +5V -> max). Uses a midpoint-centered
+//                      non-linear curve: slow inside midpoint +/- 1/8
+//                      ([0.375, 0.625]), accelerating outside.
+//   - Knob 2 (KNOB_2 / CV_2): Base octave selection (C0 = 0V .. C5 = 5V)
 //   - Knob 3 (KNOB_3 / CV_3): Number of notes to play in the chord sequence
-//                      (0 = no notes played .. kMaxNotes = 5 notes)
+//                      (0 = muted .. kMaxNotes = 5 notes; ignored in TUNING mode)
 //   - Knob 4 (KNOB_4 / CV_4):
 //                      Normal mode: Root note within the selected octave —
 //                      either 12 chromatic semitones (C..B) or 7 natural notes
 //                      (C, D, E, F, G, A, B), toggled by a short button press.
-//                      TUNING mode: Adjusts 0 .. +1 semitone (0 .. +1/12 V)
-//                      for the last active note (step num_notes) and remembers
-//                      the trim per step across note-count changes.
+//                      TUNING mode: Selects the semitone to tune within the
+//                      current octave (C fully CCW .. B fully CW).
 //   - Toggle Switch:   UP   = Gate-controlled (advance on Gate In 1 rising edge)
 //                      DOWN = Auto-loop at fixed loop_interval_ms (default 500ms)
-//   - Push Button:     Short press toggles Knob 4 root scale between 12
-//                      chromatic semitones (2 flashes) and 7 natural notes
-//                      (1 flash). Long press (>1s) toggles TUNING mode. Always
-//                      starts running on power-up.
+//                      (In TUNING mode, the selected note always pulses
+//                      automatically every loop_interval_ms.)
+//   - Push Button:     Short press in normal mode toggles Knob 4 root scale
+//                      between 12 chromatic semitones (2 flashes) and 7 natural
+//                      notes (1 flash); short press in TUNING mode resets the
+//                      current note's trim to 0c. Long press (>1s) toggles
+//                      TUNING mode. Always starts running on power-up.
 //   - Gate In 1:       External clock/trigger input (active when toggle is UP)
 //   - Gate Out 1:      Emits a 10ms trigger pulse each time a note is played
 //   - CV Out 1:        1V/oct pitch CV output (0.0V .. 5.0V)
@@ -56,9 +63,11 @@ constexpr float kMaxCvOutVolts = 5.0f;
 
 // Octave range controlled by Knob 2 (C0 = 0V .. C5 = 5V), and chromatic root
 // semitone range controlled by Knob 4 in normal mode (0 = C .. 11 = B).
-constexpr int kMinOctave            = 0;
-constexpr int kMaxOctave            = 5;
-constexpr int kNumSemitonesPerOctave = 12;
+constexpr int    kMinOctave             = 0;
+constexpr int    kMaxOctave             = 5;
+constexpr int    kNumSemitonesPerOctave = 12;
+constexpr size_t kNumTuneNotes          =
+    static_cast<size_t>((kMaxOctave - kMinOctave + 1) * kNumSemitonesPerOctave);
 
 constexpr const char *kNoteNames[kNumSemitonesPerOctave] = {
   "C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B"
@@ -114,8 +123,27 @@ constexpr float CalibratePitchVolts(float nominal_v) {
   return kCalCenterVolts + delta * scale;
 }
 
-// Knob 4 (CV_4) tuning trim range in TUNING mode (0 .. +1 semitone / +100c).
+// Knob 1 (CV_1) bipolar tuning trim range in TUNING mode (+/- 1 semitone).
 constexpr float kTuneMaxVolts = SemitonesToVolts(1);
+constexpr float kTuneDeadzone = 0.02f; // Center deadband around noon for 0c
+
+// Map normalized Knob 1 [0.0, 1.0] to [-kTuneMaxVolts, +kTuneMaxVolts]
+// with a small center deadband around 0.5 for cleanly hitting 0 cents.
+inline float MapKnobToTuneVolts(float knob_val) {
+  if (knob_val < 0.0f) {
+    knob_val = 0.0f;
+  } else if (knob_val > 1.0f) {
+    knob_val = 1.0f;
+  }
+  float centered = (knob_val - 0.5f) * 2.0f; // [-1.0, +1.0]
+  float mag = std::fabs(centered);
+  if (mag <= kTuneDeadzone) {
+    return 0.0f;
+  }
+  float sign = (centered < 0.0f) ? -1.0f : 1.0f;
+  float scaled = (mag - kTuneDeadzone) / (1.0f - kTuneDeadzone);
+  return sign * scaled * kTuneMaxVolts;
+}
 
 // CV In 1 bipolar modulation parameters (-5V .. +5V added to Knob 1).
 constexpr float kCvNoiseThresholdVolts = 0.05f;
@@ -361,18 +389,19 @@ class GCCA {
     num_notes_(0),
     octave_(kMinOctave),
     root_semitone_(0),
+    tune_semitone_(0),
     chord_index_(0),
     current_step_(0),
     last_note_time_ms_(0),
     last_voltage_(0.0f),
     chord_knob_val_(0.0f),
     cv1_volts_(0.0f),
-    note_tune_v_{},
-    chord_knob_(CreateKnob1()),
+    semitone_tune_v_{},
+    chord_tune_knob_(CreateKnob1()),
     cv_in1_(CreateCVIn1()),
     octave_knob_(CreateKnob2()),
     notes_knob_(CreateKnob3()),
-    root_tune_knob_(CreateKnob4()),
+    root_note_knob_(CreateKnob4()),
     cv_out_(),
     gate_in_(CreateInGate1()),
     gate_out_(CreateOutGate1()),
@@ -391,8 +420,8 @@ class GCCA {
     gate_out_.Init();
     toggle_.Init();
 
-    for (size_t i = 0; i < kMaxNotes; ++i) {
-      note_tune_v_[i] = 0.0f;
+    for (size_t i = 0; i < kNumTuneNotes; ++i) {
+      semitone_tune_v_[i] = 0.0f;
     }
     tuning_mode_ = false;
     ReadKnobs(/* force_update= */true);
@@ -401,8 +430,9 @@ class GCCA {
     uint32_t now = System::GetNow();
     last_note_time_ms_ = prev_auto_loop_ ? (now - loop_interval_ms_) : now;
 
-    float root_v = static_cast<float>(octave_) + SemitonesToVolts(root_semitone_);
-    float initial_v = Clamp(CalibratePitchVolts(root_v) + note_tune_v_[0],
+    int initial_note = octave_ * kNumSemitonesPerOctave + root_semitone_;
+    float root_v = SemitonesToVolts(initial_note);
+    float initial_v = Clamp(CalibratePitchVolts(root_v) + GetSemitoneTuneVolts(initial_note),
                             kMinCvOutVolts, kMaxCvOutVolts);
     cv_out_.SetVoltage(initial_v);
     last_voltage_ = initial_v;
@@ -429,40 +459,42 @@ class GCCA {
     }
   }
 
-  // Enter TUNING mode: Knob 4 adjusts the last active note (num_notes_ - 1)
-  // once moved, and the LED illuminates proportionally to that adjustment.
+  // Enter TUNING mode: Knob 2 selects octave (C0..C5), Knob 4 selects semitone
+  // (C fully CCW .. B fully CW), and Knob 1 trims +/- 1 semitone once moved.
+  // The selected note pulses repeatedly at loop_interval_ms_.
   void EnterTuningMode(State *state = nullptr) {
     if (tuning_mode_) {
       return;
     }
     tuning_mode_ = true;
     led_flash_remaining_ = 0;
-    // Snapshot Knob 4 so saved trims are preserved until Knob 4 actually moves.
-    root_tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
+    // Read Knob 4 immediately for the target semitone (C..B), and snapshot
+    // Knob 1 so saved trims are preserved until Knob 1 physically moves.
+    tune_semitone_ = MapKnobToChromaticSemitone(root_note_knob_.GetCalibratedValue());
+    chord_tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
+    last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
     UpdateTuningLed();
     if (state != nullptr) {
       state->AdvanceTo(State::TUNING);
     }
-    if (num_notes_ > 0) {
-      size_t target_step = num_notes_ - 1;
-      LOG_INFO("Entered TUNING mode (target step %u/%u, current=+%sc)",
-               static_cast<unsigned int>(target_step + 1),
-               static_cast<unsigned int>(num_notes_),
-               f2a(note_tune_v_[target_step] * 1200.0f));
-    } else {
-      LOG_INFO("Entered TUNING mode (muted: notes=0)");
-    }
+    float cur_cents = GetSemitoneTuneVolts(CurrentTuneNoteIndex()) * 1200.0f;
+    LOG_INFO("Entered TUNING mode (note=%s%d, trim=%s%sc)",
+             kNoteNames[tune_semitone_],
+             octave_,
+             (cur_cents >= 0.0f) ? "+" : "",
+             f2a(cur_cents));
   }
 
-  // Exit TUNING mode: preserve all captured per-step trims, keep the current
-  // root note until Knob 4 moves, and return the LED to trigger mirroring.
+  // Exit TUNING mode: preserve all per-semitone trims, snapshot Knob 1 & Knob 4
+  // so chord_index_ and root_semitone_ don't jump until turned, and return LED
+  // to normal trigger mirroring.
   void ExitTuningMode(State *state = nullptr) {
     if (!tuning_mode_) {
       return;
     }
     tuning_mode_ = false;
-    // Snapshot Knob 4 so the root note doesn't jump until Knob 4 is turned.
-    root_tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
+    chord_tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
+    root_note_knob_.GetCalibratedValueAndIndicateChange(nullptr);
     MaybeOnOffLed(led_, false);
     MaybeMemorizeLed(led_);
     led_is_on_ = false;
@@ -485,13 +517,26 @@ class GCCA {
 
   bool IsTuningMode() const { return tuning_mode_; }
 
+  // Reset the currently selected tuning note's trim back to 0 cents.
+  void ResetCurrentNoteTune() {
+    if (!tuning_mode_) {
+      return;
+    }
+    int idx = CurrentTuneNoteIndex();
+    semitone_tune_v_[idx] = 0.0f;
+    chord_tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
+    ApplyTuningCvOut();
+    UpdateTuningLed();
+    LOG_INFO("Tune %s%d reset to 0c", kNoteNames[tune_semitone_], octave_);
+  }
+
   // Toggle Knob 4 root-note scale between 12 chromatic semitones (C..B,
   // 2 LED flashes) and 7 natural notes (C, D, E, F, G, A, B, 1 LED flash).
   void ToggleRootScale() {
     root_scale_ = (root_scale_ == RootScale::CHROMATIC)
                     ? RootScale::NATURAL
                     : RootScale::CHROMATIC;
-    root_semitone_ = MapKnobToRootSemitone(root_tune_knob_.GetCalibratedValue());
+    root_semitone_ = MapKnobToRootSemitone(root_note_knob_.GetCalibratedValue());
     bool is_chromatic = (root_scale_ == RootScale::CHROMATIC);
     size_t note_count = is_chromatic
                           ? static_cast<size_t>(kNumSemitonesPerOctave)
@@ -541,7 +586,14 @@ class GCCA {
       }
     }
 
-    if (num_notes_ > 0) {
+    if (tuning_mode_) {
+      // In TUNING mode, emit the single selected note repeatedly at
+      // loop_interval_ms_ regardless of the toggle switch position.
+      uint32_t now = System::GetNow();
+      if (now - last_note_time_ms_ >= loop_interval_ms_) {
+        PlayTuningNote();
+      }
+    } else if (num_notes_ > 0) {
       if (!auto_loop) {
         if (gate_changed && gate_state == Gate_::ON) {
           PlayNextNote();
@@ -564,6 +616,44 @@ class GCCA {
     }
   }
 
+  // Emit the single note selected in TUNING mode (Knob 2 octave + Knob 4 note)
+  // with its Knob 1 +/- 1 semitone trim, firing a 10ms trigger on Gate Out 1.
+  void PlayTuningNote() {
+    int note_idx = CurrentTuneNoteIndex();
+    float raw_voltage = SemitonesToVolts(note_idx);
+    float tune_v = GetSemitoneTuneVolts(note_idx);
+    float calibrated_voltage = CalibratePitchVolts(raw_voltage) + tune_v;
+    float clamped_voltage = Clamp(calibrated_voltage, kMinCvOutVolts, kMaxCvOutVolts);
+
+    cv_out_.SetVoltage(clamped_voltage);
+    last_voltage_ = clamped_voltage;
+
+    gate_out_.ArmPulse(trig_length_ms_);
+    gate_out_.UpdatePulse();
+
+    last_note_time_ms_ = System::GetNow();
+
+#ifdef LOG_ON
+    float tune_cents = tune_v * 1200.0f;
+    if (calibrated_voltage < kMinCvOutVolts || calibrated_voltage > kMaxCvOutVolts) {
+      LOG_INFO("Tune play: %s%d (cv=%sV [clamped from %sV], trim=%s%sc)",
+               kNoteNames[tune_semitone_],
+               octave_,
+               f2a(clamped_voltage),
+               f2a(calibrated_voltage),
+               (tune_cents >= 0.0f) ? "+" : "",
+               f2a(tune_cents));
+    } else {
+      LOG_INFO("Tune play: %s%d (cv=%sV, trim=%s%sc)",
+               kNoteNames[tune_semitone_],
+               octave_,
+               f2a(clamped_voltage),
+               (tune_cents >= 0.0f) ? "+" : "",
+               f2a(tune_cents));
+    }
+#endif
+  }
+
   // Play the current note in the chord sequence, emit the 10ms trigger pulse
   // on Gate Out 1, and advance the step index.
   void PlayNextNote() {
@@ -577,7 +667,8 @@ class GCCA {
     const Chord &chord = kChordTable[chord_index_];
     float root_voltage = static_cast<float>(octave_) + SemitonesToVolts(root_semitone_);
     float raw_voltage = root_voltage + chord.notes_v[current_step_];
-    float tune_v = note_tune_v_[current_step_];
+    int note_semitone = static_cast<int>(raw_voltage * 12.0f + 0.5f);
+    float tune_v = GetSemitoneTuneVolts(note_semitone);
     float calibrated_voltage = CalibratePitchVolts(raw_voltage) + tune_v;
     float clamped_voltage = Clamp(calibrated_voltage, kMinCvOutVolts, kMaxCvOutVolts);
 
@@ -595,8 +686,9 @@ class GCCA {
 #ifdef LOG_ON
     char note_name[16];
     FormatNoteFromVolts(raw_voltage, note_name, sizeof(note_name));
+    float tune_cents = tune_v * 1200.0f;
     if (calibrated_voltage < kMinCvOutVolts || calibrated_voltage > kMaxCvOutVolts) {
-      LOG_INFO("Play: %s (root=%s%d, chord=%s, step=%u/%u, cv=%sV [clamped from %sV], tune=+%sc)",
+      LOG_INFO("Play: %s (root=%s%d, chord=%s, step=%u/%u, cv=%sV [clamped from %sV], tune=%s%sc)",
                note_name,
                kNoteNames[root_semitone_],
                octave_,
@@ -605,9 +697,10 @@ class GCCA {
                static_cast<unsigned int>(num_notes_),
                f2a(clamped_voltage),
                f2a(calibrated_voltage),
-               f2a(tune_v * 1200.0f));
+               (tune_cents >= 0.0f) ? "+" : "",
+               f2a(tune_cents));
     } else {
-      LOG_INFO("Play: %s (root=%s%d, chord=%s, step=%u/%u, cv=%sV, tune=+%sc)",
+      LOG_INFO("Play: %s (root=%s%d, chord=%s, step=%u/%u, cv=%sV, tune=%s%sc)",
                note_name,
                kNoteNames[root_semitone_],
                octave_,
@@ -615,7 +708,8 @@ class GCCA {
                static_cast<unsigned int>(current_step_ + 1),
                static_cast<unsigned int>(num_notes_),
                f2a(clamped_voltage),
-               f2a(tune_v * 1200.0f));
+               (tune_cents >= 0.0f) ? "+" : "",
+               f2a(tune_cents));
     }
 #endif
 
@@ -624,15 +718,25 @@ class GCCA {
 
   void PrintTuningTable() const {
 #ifdef LOG_ON
-    char buf[160];
-    int pos = snprintf(buf, sizeof(buf), "Tunes [c]:");
-    for (size_t i = 0; i < kMaxNotes && pos > 0 && static_cast<size_t>(pos) < sizeof(buf); ++i) {
-      pos += snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos),
-                      " %u:+%s",
-                      static_cast<unsigned int>(i + 1),
-                      f2a(note_tune_v_[i] * 1200.0f));
+    bool any_tuned = false;
+    for (size_t i = 0; i < kNumTuneNotes; ++i) {
+      if (semitone_tune_v_[i] != 0.0f) {
+        any_tuned = true;
+        int oct = static_cast<int>(i) / kNumSemitonesPerOctave + kMinOctave;
+        int semi = static_cast<int>(i) % kNumSemitonesPerOctave;
+        float cents = semitone_tune_v_[i] * 1200.0f;
+        LOG_INFO("Tune table: %s%d = %s%sc (%s%sV)",
+                 kNoteNames[semi],
+                 oct,
+                 (cents >= 0.0f) ? "+" : "",
+                 f2a(cents),
+                 (semitone_tune_v_[i] >= 0.0f) ? "+" : "",
+                 f2a(semitone_tune_v_[i]));
+      }
     }
-    LOG_INFO("%s", buf);
+    if (!any_tuned) {
+      LOG_INFO("Tune table: all 0c");
+    }
 #endif
   }
 
@@ -662,40 +766,61 @@ class GCCA {
   void ReadKnobs(bool force_update) {
     bool changed = false;
 
-    // Knob 1 + CV In 1: chord selection from kChordTable.
-    // CV1 (-5V..+5V) is normalized to [-0.5, +0.5] and added directly to Knob 1
-    // so that with Knob 1 at noon (0.5), -5V reaches 0.0 and +5V reaches 1.0.
-    // The combined value is passed through ShapeChordControl() for slower
-    // movement within midpoint +/- 1/8 and accelerating movement outside.
-    bool chord_input_changed = force_update;
-    float chord_val = 0.0f;
-    if (chord_knob_.GetCalibratedValueAndIndicateChange(&chord_val) || force_update) {
-      chord_knob_val_ = Clamp(chord_val, 0.0f, 1.0f);
-      chord_input_changed = true;
-    }
-    float cv1_val = 0.0f;
-    if (cv_in1_.GetCalibratedValueAndIndicateChange(&cv1_val) || force_update) {
-      if (std::fabs(cv1_val) <= kCvNoiseThresholdVolts) {
-        cv1_val = 0.0f;
+    // Knob 1 (CV_1):
+    //   - TUNING mode: adjusts +/- 1 semitone (-1/12 V .. +1/12 V, 0 at noon)
+    //     for the selected note (octave_ * 12 + tune_semitone_) once turned.
+    //   - Normal mode: combined with bipolar CV In 1 (-5V..+5V) to select the
+    //     active chord from kChordTable via ShapeChordControl().
+    if (tuning_mode_) {
+      if (!force_update) {
+        float tune_val = 0.0f;
+        if (chord_tune_knob_.GetCalibratedValueAndIndicateChange(&tune_val)) {
+          int idx = CurrentTuneNoteIndex();
+          float new_tune_v = MapKnobToTuneVolts(tune_val);
+          semitone_tune_v_[idx] = new_tune_v;
+          ApplyTuningCvOut();
+          UpdateTuningLed();
+          float cents = new_tune_v * 1200.0f;
+          LOG_INFO("Tune %s%d: %s%sc (%s%sV)",
+                   kNoteNames[tune_semitone_],
+                   octave_,
+                   (cents >= 0.0f) ? "+" : "",
+                   f2a(cents),
+                   (new_tune_v >= 0.0f) ? "+" : "",
+                   f2a(new_tune_v));
+        }
       }
-      cv1_volts_ = Clamp(cv1_val, -5.0f, 5.0f);
-      chord_input_changed = true;
-    }
-    if (chord_input_changed) {
-      float combined = Clamp(chord_knob_val_ + (cv1_volts_ / kCv1FullSpanVolts),
-                             0.0f, 1.0f);
-      float shaped = ShapeChordControl(combined);
-      size_t new_chord = static_cast<size_t>(shaped * kNumChords);
-      if (new_chord >= kNumChords) {
-        new_chord = kNumChords - 1;
+    } else {
+      bool chord_input_changed = force_update;
+      float chord_val = 0.0f;
+      if (chord_tune_knob_.GetCalibratedValueAndIndicateChange(&chord_val) || force_update) {
+        chord_knob_val_ = Clamp(chord_val, 0.0f, 1.0f);
+        chord_input_changed = true;
       }
-      if (new_chord != chord_index_) {
-        chord_index_ = new_chord;
-        changed = true;
+      float cv1_val = 0.0f;
+      if (cv_in1_.GetCalibratedValueAndIndicateChange(&cv1_val) || force_update) {
+        if (std::fabs(cv1_val) <= kCvNoiseThresholdVolts) {
+          cv1_val = 0.0f;
+        }
+        cv1_volts_ = Clamp(cv1_val, -5.0f, 5.0f);
+        chord_input_changed = true;
+      }
+      if (chord_input_changed) {
+        float combined = Clamp(chord_knob_val_ + (cv1_volts_ / kCv1FullSpanVolts),
+                               0.0f, 1.0f);
+        float shaped = ShapeChordControl(combined);
+        size_t new_chord = static_cast<size_t>(shaped * kNumChords);
+        if (new_chord >= kNumChords) {
+          new_chord = kNumChords - 1;
+        }
+        if (new_chord != chord_index_) {
+          chord_index_ = new_chord;
+          changed = true;
+        }
       }
     }
 
-    // Knob 2 (CV_2): base octave / root selection (C0 .. C5).
+    // Knob 2 (CV_2): base octave selection (C0 .. C5).
     float octave_val = 0.0f;
     if (octave_knob_.GetCalibratedValueAndIndicateChange(&octave_val) || force_update) {
       octave_val = Clamp(octave_val, 0.0f, 1.0f);
@@ -706,62 +831,57 @@ class GCCA {
       }
       if (new_octave != octave_) {
         octave_ = new_octave;
-        changed = true;
+        if (tuning_mode_) {
+          // Immediately read and apply Knob 1's current tuning value when
+          // jumping to a new octave in TUNING mode.
+          ApplyKnob1TuneToCurrentNote();
+        } else {
+          changed = true;
+        }
       }
     }
 
-    // Knob 3 (CV_3): number of notes to play (0 .. kMaxNotes).
-    // Divided into (kMaxNotes + 1) equal bins so 0 and kMaxNotes are
-    // reliably reachable at the potentiometer endpoints.
-    float notes_val = 0.0f;
-    if (notes_knob_.GetCalibratedValueAndIndicateChange(&notes_val) || force_update) {
-      notes_val = Clamp(notes_val, 0.0f, 1.0f);
-      size_t new_num_notes = static_cast<size_t>(notes_val * (kMaxNotes + 1));
-      if (new_num_notes > kMaxNotes) {
-        new_num_notes = kMaxNotes;
-      }
-      if (new_num_notes != num_notes_) {
-        bool was_silent = (num_notes_ == 0);
-        num_notes_ = new_num_notes;
-        if (num_notes_ == 0 || current_step_ >= num_notes_) {
-          current_step_ = 0;
+    // Knob 3 (CV_3): number of notes to play (0 .. kMaxNotes) in normal mode.
+    if (!tuning_mode_) {
+      float notes_val = 0.0f;
+      if (notes_knob_.GetCalibratedValueAndIndicateChange(&notes_val) || force_update) {
+        notes_val = Clamp(notes_val, 0.0f, 1.0f);
+        size_t new_num_notes = static_cast<size_t>(notes_val * (kMaxNotes + 1));
+        if (new_num_notes > kMaxNotes) {
+          new_num_notes = kMaxNotes;
         }
-        if (was_silent && num_notes_ > 0) {
-          last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
+        if (new_num_notes != num_notes_) {
+          bool was_silent = (num_notes_ == 0);
+          num_notes_ = new_num_notes;
+          if (num_notes_ == 0 || current_step_ >= num_notes_) {
+            current_step_ = 0;
+          }
+          if (was_silent && num_notes_ > 0) {
+            last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
+          }
+          changed = true;
         }
-        if (tuning_mode_) {
-          // Protect existing trims until Knob 4 is physically moved, and
-          // display the new last note's saved trim on the LED.
-          root_tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
-          UpdateTuningLed();
-        }
-        changed = true;
       }
     }
 
     // Knob 4 (CV_4):
-    //   - TUNING mode: adjusts 0 .. +1 semitone (+1/12 V) for the last active
-    //     note (step num_notes_ - 1) once turned, preserving all other trims.
-    //   - Normal mode: selects the chromatic root note within the selected
-    //     octave (0 = C .. 11 = B, 12 equal bins).
+    //   - TUNING mode: picks the semitone within the octave (C fully CCW .. B fully CW).
+    //   - Normal mode: selects the root note within the selected octave
+    //     (12 chromatic semitones or 7 natural notes).
     if (tuning_mode_) {
-      if (num_notes_ > 0 && !force_update) {
-        float tune_val = 0.0f;
-        if (root_tune_knob_.GetCalibratedValueAndIndicateChange(&tune_val)) {
-          tune_val = Clamp(tune_val, 0.0f, 1.0f);
-          size_t target_step = num_notes_ - 1;
-          note_tune_v_[target_step] = tune_val * kTuneMaxVolts;
-          UpdateTuningLed();
-          LOG_INFO("Tune step %u/%u: +%sc (+%sV)",
-                   static_cast<unsigned int>(target_step + 1),
-                   static_cast<unsigned int>(num_notes_),
-                   f2a(note_tune_v_[target_step] * 1200.0f),
-                   f2a(note_tune_v_[target_step]));
+      float note_val = 0.0f;
+      if (root_note_knob_.GetCalibratedValueAndIndicateChange(&note_val)) {
+        int new_semi = MapKnobToChromaticSemitone(note_val);
+        if (new_semi != tune_semitone_) {
+          tune_semitone_ = new_semi;
+          // Immediately read and apply Knob 1's current tuning value when
+          // jumping to a new note in TUNING mode.
+          ApplyKnob1TuneToCurrentNote();
         }
       }
     } else {
       float root_val = 0.0f;
-      if (root_tune_knob_.GetCalibratedValueAndIndicateChange(&root_val) || force_update) {
+      if (root_note_knob_.GetCalibratedValueAndIndicateChange(&root_val) || force_update) {
         int new_root = MapKnobToRootSemitone(root_val);
         if (new_root != root_semitone_) {
           root_semitone_ = new_root;
@@ -775,15 +895,71 @@ class GCCA {
     }
   }
 
-  int MapKnobToRootSemitone(float knob_val) const {
-    knob_val = Clamp(knob_val, 0.0f, 1.0f);
-    if (root_scale_ == RootScale::CHROMATIC) {
-      int idx = static_cast<int>(knob_val * kNumSemitonesPerOctave);
-      if (idx >= kNumSemitonesPerOctave) {
-        idx = kNumSemitonesPerOctave - 1;
-      }
-      return idx;
+  // Read Knob 1 immediately, apply its +/- 1 semitone trim to the currently
+  // selected tuning note, update CV Out 1 & LED, and log the new target.
+  void ApplyKnob1TuneToCurrentNote() {
+    float tune_val = 0.0f;
+    chord_tune_knob_.GetCalibratedValueAndIndicateChange(&tune_val);
+    int idx = CurrentTuneNoteIndex();
+    float new_tune_v = MapKnobToTuneVolts(tune_val);
+    semitone_tune_v_[idx] = new_tune_v;
+    ApplyTuningCvOut();
+    UpdateTuningLed();
+    float cents = new_tune_v * 1200.0f;
+    LOG_INFO("Tune target -> %s%d (trim=%s%sc, %s%sV)",
+             kNoteNames[tune_semitone_],
+             octave_,
+             (cents >= 0.0f) ? "+" : "",
+             f2a(cents),
+             (new_tune_v >= 0.0f) ? "+" : "",
+             f2a(new_tune_v));
+  }
+
+  // Immediately update CV Out 1 with the active tuning note + trim so turning
+  // Knob 1 / Knob 2 / Knob 4 in TUNING mode responds smoothly in real time.
+  void ApplyTuningCvOut() {
+    int note_idx = CurrentTuneNoteIndex();
+    float raw_voltage = SemitonesToVolts(note_idx);
+    float calibrated_voltage = CalibratePitchVolts(raw_voltage) +
+                               GetSemitoneTuneVolts(note_idx);
+    float clamped_voltage = Clamp(calibrated_voltage, kMinCvOutVolts, kMaxCvOutVolts);
+    cv_out_.SetVoltage(clamped_voltage);
+    last_voltage_ = clamped_voltage;
+  }
+
+  int CurrentTuneNoteIndex() const {
+    int idx = (octave_ - kMinOctave) * kNumSemitonesPerOctave + tune_semitone_;
+    if (idx < 0) {
+      return 0;
     }
+    if (static_cast<size_t>(idx) >= kNumTuneNotes) {
+      return static_cast<int>(kNumTuneNotes - 1);
+    }
+    return idx;
+  }
+
+  float GetSemitoneTuneVolts(int note_semitone) const {
+    int idx = note_semitone - (kMinOctave * kNumSemitonesPerOctave);
+    if (idx < 0 || static_cast<size_t>(idx) >= kNumTuneNotes) {
+      return 0.0f;
+    }
+    return semitone_tune_v_[idx];
+  }
+
+  static int MapKnobToChromaticSemitone(float knob_val) {
+    knob_val = Clamp(knob_val, 0.0f, 1.0f);
+    int idx = static_cast<int>(knob_val * kNumSemitonesPerOctave);
+    if (idx >= kNumSemitonesPerOctave) {
+      idx = kNumSemitonesPerOctave - 1;
+    }
+    return idx;
+  }
+
+  int MapKnobToRootSemitone(float knob_val) const {
+    if (root_scale_ == RootScale::CHROMATIC) {
+      return MapKnobToChromaticSemitone(knob_val);
+    }
+    knob_val = Clamp(knob_val, 0.0f, 1.0f);
     size_t idx = static_cast<size_t>(knob_val * kNumNaturalRoots);
     if (idx >= kNumNaturalRoots) {
       idx = kNumNaturalRoots - 1;
@@ -825,13 +1001,10 @@ class GCCA {
   }
 
   void UpdateTuningLed() {
-    if (num_notes_ == 0) {
-      MaybeOnOffLed(led_, false);
-    } else {
-      size_t target_step = num_notes_ - 1;
-      float norm = Clamp(note_tune_v_[target_step] / kTuneMaxVolts, 0.0f, 1.0f);
-      MaybeSetVoltageLed(led_, norm * kLedMaxVolts);
-    }
+    float tune_v = GetSemitoneTuneVolts(CurrentTuneNoteIndex());
+    // Map [-kTuneMaxVolts, +kTuneMaxVolts] to [0.0, 1.0] (0.5 = 0c center).
+    float norm = Clamp(0.5f + 0.5f * (tune_v / kTuneMaxVolts), 0.0f, 1.0f);
+    MaybeSetVoltageLed(led_, norm * kLedMaxVolts);
     // Memorize so OnOffPushButton restores this brightness after button release.
     MaybeMemorizeLed(led_);
   }
@@ -856,19 +1029,20 @@ class GCCA {
   size_t num_notes_;
   int octave_;
   int root_semitone_;
+  int tune_semitone_;
   size_t chord_index_;
   size_t current_step_;
   uint32_t last_note_time_ms_;
   float last_voltage_;
   float chord_knob_val_;
   float cv1_volts_;
-  float note_tune_v_[kMaxNotes];
+  float semitone_tune_v_[kNumTuneNotes];
 
-  Knob chord_knob_;
+  Knob chord_tune_knob_;
   CVIn cv_in1_;
   Knob octave_knob_;
   Knob notes_knob_;
-  Knob root_tune_knob_;
+  Knob root_note_knob_;
 
   CVOut cv_out_;
   InGate gate_in_;
