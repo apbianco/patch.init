@@ -108,13 +108,13 @@ Map the state of the faceplate LED to the push button
 
 ## GCCA/
 
-Gate Controlled Chord Arpeggiator: outputs 1V/oct chord arpeggio sequences on
-CV Out 1 with a 10ms trigger pulse on Gate Out 1 on every note, plus a 10ms
-trigger pulse on Gate Out 2 and a faceplate LED flash at the start of each
-chord. Supports two chord banks toggled by a rising edge on Gate In 2 (`B9`):
-the built-in 24-chord C-rooted table (up to 5 notes, **1 LED flash**) and the
-Roland J-6 alternate table of 24 Jazz, EDM, and Modern chord sets (up to 4
-notes, **2 LED flashes**).
+Gate Controlled Chord Arpeggiator: advances one note per Gate In 1 (`B10`)
+rising edge, outputting 1V/oct pitch CV on CV Out 1 with a 10ms trigger pulse
+on Gate Out 1 (`B5`) on every note, plus a 10ms trigger pulse on Gate Out 2
+(`B6`) and a faceplate LED flash at the start of each chord. Supports two chord
+banks selected by the onboard Toggle Switch (`B8`): the built-in 24-chord
+C-rooted table (UP, up to 5 notes) and the Roland J-6 alternate table of 24
+Jazz, EDM, and Modern chord sets (DOWN, up to 4 notes).
 
 - **Knob 1 (`CV_1`) & CV In 1**:
   - **Normal mode**: Selects the active chord (built-in bank, 24 chords) or
@@ -137,21 +137,19 @@ notes, **2 LED flashes**).
     push-button press.
   - **Tuning mode**: Selects the semitone to tune within the current octave
     (`C` fully CCW through `B` fully CW).
-- **Gate In 2 (`B9`)**: Flip-flop bank toggle on rising edge: switches between
-  the built-in chord table (**1 LED flash**) and the 4-note J-6 chord table
-  (**2 LED flashes**).
+- **Toggle Switch (`B8`)**: Up = built-in 24-chord table (up to 5 notes);
+  Down = 24-set J-6 chord table (up to 4 notes).
+- **Gate In 1 (`B10`)**: External clock/trigger input; each rising edge
+  advances to the next note in the chord.
 - **Gate Out 2 (`B6`) & Faceplate LED**: Emits a 10ms pulse on Gate Out 2 and
   flashes the LED once at the start of each chord in normal mode.
-- **Toggle Switch**: Up = advance one note per Gate In 1 pulse; Down = loop
-  automatically at a fixed interval (`500ms` default). In **Tuning Mode**, the
-  selected note pulses repeatedly at the auto-loop interval regardless of the
-  toggle switch position.
 - **Push Button**: Always starts running on power-up. **Short press** in normal
   mode toggles Knob 4 between 12 chromatic keys (**2 flashes**) and 7 natural
   keys (**1 flash**); in **Tuning Mode**, a short press resets the current
   note's trim to `0c`. **Long press (>1s)** toggles **Tuning Mode** (the LED
   flashes rapidly while holding, then shows the current note's bipolar trim
-  brightness with half brightness = `0c`; long press again to exit).
+  brightness with half brightness = `0c` while the selected note pulses every
+  `500ms`; long press again to exit).
 
 ## Gate/
 

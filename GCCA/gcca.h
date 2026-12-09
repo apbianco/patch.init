@@ -23,24 +23,21 @@
 //                      keys (C, D, E, F, G, A, B), toggled by short button press.
 //                      TUNING mode: Selects the semitone to tune within the
 //                      current octave (C fully CCW .. B fully CW).
-//   - Toggle Switch:   UP   = Gate-controlled (advance on Gate In 1 rising edge)
-//                      DOWN = Auto-loop at fixed loop_interval_ms (default 500ms)
-//                      (In TUNING mode, the selected note always pulses
-//                      automatically every loop_interval_ms.)
+//   - Toggle Switch (B8):
+//                      UP   = Built-in 24-chord bank (up to 5 notes)
+//                      DOWN = Roland J-6 24-set bank (up to 4 notes)
 //   - Push Button:     Short press in normal mode toggles Knob 4 root/key scale
 //                      between 12 chromatic keys (2 flashes) and 7 natural keys
 //                      (1 flash); short press in TUNING mode resets the current
-//                      note's trim to 0c. Long press (>1s) toggles TUNING mode.
+//                      note's trim to 0c. Long press (>1s) toggles TUNING mode
+//                      (selected note pulses automatically every loop_interval_ms).
 //                      Always starts running on power-up.
-//   - Gate In 1 (B10): External clock/trigger input (active when toggle is UP)
-//   - Gate In 2 (B9):  Flip-flop bank toggle on rising edge: switches between
-//                      the built-in chord table (1 LED flash) and the 4-note
-//                      J-6 chord table (2 LED flashes)
+//   - Gate In 1 (B10): External clock/trigger input (advances on rising edge)
 //   - Gate Out 1 (B5): Emits a 10ms trigger pulse each time a note is played
 //   - Gate Out 2 (B6): Emits a 10ms trigger pulse at the start of each chord
 //   - CV Out 1:        1V/oct pitch CV output (0.0V .. 5.0V)
 //   - Faceplate LED:   Flashes on boot, flashes once at the start of each chord
-//                      in normal mode, flashes 1x/2x on bank or scale switch,
+//                      in normal mode, flashes 1x/2x on root scale switch,
 //                      and illuminates proportionally to the selected note's
 //                      trim in TUNING mode (flashes rapidly during >1s hold)
 
@@ -63,10 +60,10 @@
 
 namespace gcca {
 
-// Active chord bank toggled by rising edges on Gate In 2 (B9).
+// Active chord bank selected by the onboard toggle switch (B8).
 enum class ChordBank {
-  BUILTIN, // Built-in 24 C-rooted chords (up to kMaxNotes = 5 notes)
-  J6,      // Roland J-6 24 Jazz/EDM/Modern sets (up to kJ6MaxNotes = 4 notes)
+  BUILTIN, // UP:   Built-in 24 C-rooted chords (up to kMaxNotes = 5 notes)
+  J6,      // DOWN: Roland J-6 24 Jazz/EDM/Modern sets (up to kJ6MaxNotes = 4 notes)
 };
 
 // Maximum number of notes per chord sequence (built-in bank).
@@ -332,7 +329,6 @@ class State {
  public:
   enum StateValue {
     GATE_CONTROLLED,
-    AUTO_LOOP,
     TUNING,
   };
 
@@ -382,8 +378,6 @@ class State {
     switch (v) {
     case GATE_CONTROLLED:
       return "GATE_CONTROLLED";
-    case AUTO_LOOP:
-      return "AUTO_LOOP";
     case TUNING:
       return "TUNING";
     }
@@ -399,7 +393,6 @@ class GCCA {
     loop_interval_ms_(loop_interval_ms),
     trig_length_ms_(trig_length_ms),
     tuning_mode_(false),
-    prev_auto_loop_(false),
     chord_bank_(ChordBank::BUILTIN),
     root_scale_(RootScale::CHROMATIC),
     num_notes_(0),
@@ -420,7 +413,6 @@ class GCCA {
     root_note_knob_(CreateKnob4()),
     cv_out_(),
     gate_in_(CreateInGate1()),
-    bank_gate_in_(CreateInGate2()),
     gate_out_(CreateOutGate1()),
     chord_gate_out_(CreateOutGate2()),
     toggle_(),
@@ -435,7 +427,6 @@ class GCCA {
   // Always starts running immediately on power-up.
   bool Init(State *state = nullptr) {
     gate_in_.Init();
-    bank_gate_in_.Init();
     gate_out_.Init();
     chord_gate_out_.Init();
     toggle_.Init();
@@ -444,12 +435,10 @@ class GCCA {
       semitone_tune_v_[i] = 0.0f;
     }
     tuning_mode_ = false;
-    chord_bank_ = ChordBank::BUILTIN;
+    chord_bank_ = toggle_.IsDown() ? ChordBank::J6 : ChordBank::BUILTIN;
     ReadKnobs(/* force_update= */true);
 
-    prev_auto_loop_ = toggle_.IsDown();
-    uint32_t now = System::GetNow();
-    last_note_time_ms_ = prev_auto_loop_ ? (now - loop_interval_ms_) : now;
+    last_note_time_ms_ = System::GetNow();
 
     int initial_note = octave_ * kNumSemitonesPerOctave + root_semitone_;
     float root_v = SemitonesToVolts(initial_note);
@@ -459,8 +448,7 @@ class GCCA {
     last_voltage_ = initial_v;
 
     if (state != nullptr) {
-      state->AdvanceTo(prev_auto_loop_ ? State::AUTO_LOOP
-                                       : State::GATE_CONTROLLED);
+      state->AdvanceTo(State::GATE_CONTROLLED);
     }
     return true;
   }
@@ -474,7 +462,6 @@ class GCCA {
     debug_ = enable;
     if (enable) {
       gate_in_.SetDebug();
-      bank_gate_in_.SetDebug();
       gate_out_.SetDebug();
       chord_gate_out_.SetDebug();
       cv_out_.SetDebug();
@@ -509,8 +496,8 @@ class GCCA {
   }
 
   // Exit TUNING mode: preserve all per-semitone trims, snapshot Knob 1 & Knob 4
-  // so chord_index_ and root_semitone_ don't jump until turned, and return LED
-  // to normal trigger mirroring.
+  // so chord_index_ and root_semitone_ don't jump until turned, sync chord bank
+  // with toggle switch B8, and return LED to chord-start mirroring.
   void ExitTuningMode(State *state = nullptr) {
     if (!tuning_mode_) {
       return;
@@ -518,12 +505,12 @@ class GCCA {
     tuning_mode_ = false;
     chord_tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
     root_note_knob_.GetCalibratedValueAndIndicateChange(nullptr);
+    SetChordBank(toggle_.IsDown() ? ChordBank::J6 : ChordBank::BUILTIN);
     MaybeOnOffLed(led_, false);
     MaybeMemorizeLed(led_);
     led_is_on_ = false;
     if (state != nullptr) {
-      state->AdvanceTo(toggle_.IsDown() ? State::AUTO_LOOP
-                                        : State::GATE_CONTROLLED);
+      state->AdvanceTo(State::GATE_CONTROLLED);
     }
     LOG_INFO("Exited TUNING mode");
     PrintTuningTable();
@@ -573,20 +560,19 @@ class GCCA {
              octave_);
   }
 
-  // Toggle between built-in chord table (1 LED flash, up to 5 notes) and
-  // Roland J-6 chord table (2 LED flashes, up to 4 notes).
-  void ToggleChordBank() {
-    chord_bank_ = (chord_bank_ == ChordBank::BUILTIN)
-                    ? ChordBank::J6
-                    : ChordBank::BUILTIN;
+  // Switch between built-in chord table (UP, up to 5 notes) and
+  // Roland J-6 chord table (DOWN, up to 4 notes) via Toggle Switch B8.
+  void SetChordBank(ChordBank bank) {
+    if (bank == chord_bank_) {
+      return;
+    }
+    chord_bank_ = bank;
     current_step_ = 0;
     size_t chord_count = ActiveChordCount();
     if (chord_index_ >= chord_count) {
       chord_index_ = chord_count - 1;
     }
     UpdateNumNotesFromKnob(notes_knob_.GetCalibratedValue());
-    size_t flash_count = (chord_bank_ == ChordBank::J6) ? 2 : 1;
-    StartLedFlash(flash_count);
     LOG_INFO("Chord bank -> %s (max_notes=%u)",
              (chord_bank_ == ChordBank::J6) ? "J-6" : "BUILT-IN",
              static_cast<unsigned int>(ActiveMaxNotes()));
@@ -603,62 +589,38 @@ class GCCA {
   void Process(State *state) {
     ReadKnobs(/* force_update= */false);
 
-    // Always poll Gate In 1 and Gate In 2 so edge detection stays synchronized
-    // across mode switches.
+    // Always poll Gate In 1 so edge detection stays synchronized across
+    // mode switches.
     Gate_::State gate_state = Gate_::OFF;
     bool gate_changed = gate_in_.GetStateIfChange(&gate_state);
 
-    Gate_::State bank_gate_state = Gate_::OFF;
-    bool bank_gate_changed = bank_gate_in_.GetStateIfChange(&bank_gate_state);
-    if (!tuning_mode_ && bank_gate_changed && bank_gate_state == Gate_::ON) {
-      ToggleChordBank();
-    }
-
-    // Determine playback trigger source from the 2-position toggle switch:
-    //   UP   -> Gate-controlled (advance on Gate In 1 rising edge)
-    //   DOWN -> Auto-loop at fixed loop_interval_ms_
-    bool auto_loop = toggle_.IsDown();
-    if (auto_loop != prev_auto_loop_) {
-      prev_auto_loop_ = auto_loop;
-      if (auto_loop) {
-        // Trigger promptly when switching into auto-loop mode.
-        last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
-      }
+    // Poll Toggle Switch B8: UP = Built-in chord bank, DOWN = J-6 chord bank.
+    ChordBank desired_bank = toggle_.IsDown() ? ChordBank::J6 : ChordBank::BUILTIN;
+    if (!tuning_mode_ && desired_bank != chord_bank_) {
+      SetChordBank(desired_bank);
     }
 
     if (state != nullptr) {
-      if (tuning_mode_) {
-        state->AdvanceTo(State::TUNING);
-      } else {
-        state->AdvanceTo(auto_loop ? State::AUTO_LOOP
-                                   : State::GATE_CONTROLLED);
-      }
+      state->AdvanceTo(tuning_mode_ ? State::TUNING : State::GATE_CONTROLLED);
     }
 
     if (tuning_mode_) {
       // In TUNING mode, emit the single selected note repeatedly at
-      // loop_interval_ms_ regardless of the toggle switch position.
+      // loop_interval_ms_.
       uint32_t now = System::GetNow();
       if (now - last_note_time_ms_ >= loop_interval_ms_) {
         PlayTuningNote();
       }
-    } else if (num_notes_ > 0) {
-      if (!auto_loop) {
-        if (gate_changed && gate_state == Gate_::ON) {
-          PlayNextNote();
-        }
+    } else if (gate_changed && gate_state == Gate_::ON) {
+      if (num_notes_ > 0) {
+        PlayNextNote();
       } else {
-        uint32_t now = System::GetNow();
-        if (now - last_note_time_ms_ >= loop_interval_ms_) {
-          PlayNextNote();
-        }
+        LOG_INFO("Gate In 1 received (muted: notes=0)");
       }
-    } else if (!auto_loop && gate_changed && gate_state == Gate_::ON) {
-      LOG_INFO("Gate In 1 received (muted: notes=0)");
     }
 
     // Service the 10ms trigger pulses on Gate Out 1 (note) and Gate Out 2
-    // (chord start) and update the LED (bank/scale confirmation flashes take
+    // (chord start) and update the LED (scale confirmation flashes take
     // priority over chord-start mirroring).
     gate_out_.UpdatePulse();
     chord_gate_out_.UpdatePulse();
@@ -918,13 +880,9 @@ class GCCA {
       new_num_notes = max_notes;
     }
     if (new_num_notes != num_notes_) {
-      bool was_silent = (num_notes_ == 0);
       num_notes_ = new_num_notes;
       if (num_notes_ == 0 || current_step_ >= num_notes_) {
         current_step_ = 0;
-      }
-      if (was_silent && num_notes_ > 0) {
-        last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
       }
       return true;
     }
@@ -1180,7 +1138,6 @@ class GCCA {
   const uint32_t trig_length_ms_;
 
   bool tuning_mode_;
-  bool prev_auto_loop_;
   ChordBank chord_bank_;
   RootScale root_scale_;
   size_t num_notes_;
@@ -1203,7 +1160,6 @@ class GCCA {
 
   CVOut cv_out_;
   InGate gate_in_;
-  InGate bank_gate_in_;
   OutGate gate_out_;
   OutGate chord_gate_out_;
   ToggleSwitch toggle_;
