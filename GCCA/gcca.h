@@ -2,39 +2,47 @@
 //
 // Hardware mapping:
 //   - Knob 1 (KNOB_1 / CV_1):
-//                      Normal mode: Active chord selection from kChordTable.
+//                      Normal mode: Selects the active chord from kChordTable
+//                      (built-in bank, 24 chords) or the active J-6 chord set
+//                      from kJ6ChordTable (J-6 bank, 24 Jazz/EDM/Modern sets).
 //                      TUNING mode: Adjusts +/- 1 semitone (-100c .. +100c,
 //                      0c at noon) for the selected note (octave + semitone)
 //                      and remembers the trim per semitone across C0..B5.
-//   - CV In 1 (CV_IN_1): Bipolar (-5V .. +5V) chord modulation added directly
-//                      to Knob 1 in normal mode (with Knob 1 at noon,
+//   - CV In 1 (CV_IN_1): Bipolar (-5V .. +5V) chord/set modulation added
+//                      directly to Knob 1 in normal mode (with Knob 1 at noon,
 //                      -5V -> min, +5V -> max). Uses a midpoint-centered
 //                      non-linear curve: slow inside midpoint +/- 1/8
 //                      ([0.375, 0.625]), accelerating outside.
 //   - Knob 2 (KNOB_2 / CV_2): Base octave selection (C0 = 0V .. C5 = 5V)
 //   - Knob 3 (KNOB_3 / CV_3): Number of notes to play in the chord sequence
-//                      (0 = muted .. kMaxNotes = 5 notes; ignored in TUNING mode)
+//                      (0 = muted .. 5 in built-in bank, 0 .. 4 in J-6 bank;
+//                      ignored in TUNING mode)
 //   - Knob 4 (KNOB_4 / CV_4):
-//                      Normal mode: Root note within the selected octave —
-//                      either 12 chromatic semitones (C..B) or 7 natural notes
-//                      (C, D, E, F, G, A, B), toggled by a short button press.
+//                      Normal mode: Root note (built-in bank) or J-6 key button
+//                      (J-6 bank) — either 12 chromatic keys (C..B) or 7 natural
+//                      keys (C, D, E, F, G, A, B), toggled by short button press.
 //                      TUNING mode: Selects the semitone to tune within the
 //                      current octave (C fully CCW .. B fully CW).
 //   - Toggle Switch:   UP   = Gate-controlled (advance on Gate In 1 rising edge)
 //                      DOWN = Auto-loop at fixed loop_interval_ms (default 500ms)
 //                      (In TUNING mode, the selected note always pulses
 //                      automatically every loop_interval_ms.)
-//   - Push Button:     Short press in normal mode toggles Knob 4 root scale
-//                      between 12 chromatic semitones (2 flashes) and 7 natural
-//                      notes (1 flash); short press in TUNING mode resets the
-//                      current note's trim to 0c. Long press (>1s) toggles
-//                      TUNING mode. Always starts running on power-up.
-//   - Gate In 1:       External clock/trigger input (active when toggle is UP)
-//   - Gate Out 1:      Emits a 10ms trigger pulse each time a note is played
+//   - Push Button:     Short press in normal mode toggles Knob 4 root/key scale
+//                      between 12 chromatic keys (2 flashes) and 7 natural keys
+//                      (1 flash); short press in TUNING mode resets the current
+//                      note's trim to 0c. Long press (>1s) toggles TUNING mode.
+//                      Always starts running on power-up.
+//   - Gate In 1 (B10): External clock/trigger input (active when toggle is UP)
+//   - Gate In 2 (B9):  Flip-flop bank toggle on rising edge: switches between
+//                      the built-in chord table (1 LED flash) and the 4-note
+//                      J-6 chord table (2 LED flashes)
+//   - Gate Out 1 (B5): Emits a 10ms trigger pulse each time a note is played
+//   - Gate Out 2 (B6): Emits a 10ms trigger pulse at the start of each chord
 //   - CV Out 1:        1V/oct pitch CV output (0.0V .. 5.0V)
-//   - Faceplate LED:   Flashes on boot, mirrors note triggers in normal mode,
-//                      and illuminates proportionally to the last note's trim
-//                      in TUNING mode (flashes rapidly during >1s button hold)
+//   - Faceplate LED:   Flashes on boot, flashes once at the start of each chord
+//                      in normal mode, flashes 1x/2x on bank or scale switch,
+//                      and illuminates proportionally to the selected note's
+//                      trim in TUNING mode (flashes rapidly during >1s hold)
 
 #ifndef GCCA_H
 #define GCCA_H
@@ -46,6 +54,7 @@
 
 #include "cv.h"
 #include "gate.h"
+#include "j6_chords.h"
 #include "knobs.h"
 #include "led.h"
 #include "toggle_switch.h"
@@ -54,7 +63,13 @@
 
 namespace gcca {
 
-// Maximum number of notes per chord sequence.
+// Active chord bank toggled by rising edges on Gate In 2 (B9).
+enum class ChordBank {
+  BUILTIN, // Built-in 24 C-rooted chords (up to kMaxNotes = 5 notes)
+  J6,      // Roland J-6 24 Jazz/EDM/Modern sets (up to kJ6MaxNotes = 4 notes)
+};
+
+// Maximum number of notes per chord sequence (built-in bank).
 constexpr size_t kMaxNotes = 5;
 
 // patch.Init() CV Out 1 physical voltage bounds (1V/oct).
@@ -189,7 +204,7 @@ inline float ShapeChordControl(float u) {
 // Format a 1V/oct voltage (relative to C0 = 0.0V) into a note name and octave,
 // e.g. 0.0V -> "C0", 2.33333V -> "E2", 3.0V -> "C3".
 inline void FormatNoteFromVolts(float volts, char *buf, size_t buf_size) {
-  int total_semitones = static_cast<int>(volts * 12.0f + 0.5f);
+  int total_semitones = static_cast<int>(std::floor(volts * 12.0f + 0.5f));
   if (total_semitones < 0) {
     total_semitones = 0;
   }
@@ -385,6 +400,7 @@ class GCCA {
     trig_length_ms_(trig_length_ms),
     tuning_mode_(false),
     prev_auto_loop_(false),
+    chord_bank_(ChordBank::BUILTIN),
     root_scale_(RootScale::CHROMATIC),
     num_notes_(0),
     octave_(kMinOctave),
@@ -404,7 +420,9 @@ class GCCA {
     root_note_knob_(CreateKnob4()),
     cv_out_(),
     gate_in_(CreateInGate1()),
+    bank_gate_in_(CreateInGate2()),
     gate_out_(CreateOutGate1()),
+    chord_gate_out_(CreateOutGate2()),
     toggle_(),
     led_(nullptr),
     led_is_on_(false),
@@ -417,13 +435,16 @@ class GCCA {
   // Always starts running immediately on power-up.
   bool Init(State *state = nullptr) {
     gate_in_.Init();
+    bank_gate_in_.Init();
     gate_out_.Init();
+    chord_gate_out_.Init();
     toggle_.Init();
 
     for (size_t i = 0; i < kNumTuneNotes; ++i) {
       semitone_tune_v_[i] = 0.0f;
     }
     tuning_mode_ = false;
+    chord_bank_ = ChordBank::BUILTIN;
     ReadKnobs(/* force_update= */true);
 
     prev_auto_loop_ = toggle_.IsDown();
@@ -453,7 +474,9 @@ class GCCA {
     debug_ = enable;
     if (enable) {
       gate_in_.SetDebug();
+      bank_gate_in_.SetDebug();
       gate_out_.SetDebug();
+      chord_gate_out_.SetDebug();
       cv_out_.SetDebug();
       cv_in1_.SetDebug();
     }
@@ -550,6 +573,26 @@ class GCCA {
              octave_);
   }
 
+  // Toggle between built-in chord table (1 LED flash, up to 5 notes) and
+  // Roland J-6 chord table (2 LED flashes, up to 4 notes).
+  void ToggleChordBank() {
+    chord_bank_ = (chord_bank_ == ChordBank::BUILTIN)
+                    ? ChordBank::J6
+                    : ChordBank::BUILTIN;
+    current_step_ = 0;
+    size_t chord_count = ActiveChordCount();
+    if (chord_index_ >= chord_count) {
+      chord_index_ = chord_count - 1;
+    }
+    UpdateNumNotesFromKnob(notes_knob_.GetCalibratedValue());
+    size_t flash_count = (chord_bank_ == ChordBank::J6) ? 2 : 1;
+    StartLedFlash(flash_count);
+    LOG_INFO("Chord bank -> %s (max_notes=%u)",
+             (chord_bank_ == ChordBank::J6) ? "J-6" : "BUILT-IN",
+             static_cast<unsigned int>(ActiveMaxNotes()));
+    Print();
+  }
+
   // Reset the arpeggiator step back to the first note of the current chord.
   void ResetSequence() {
     current_step_ = 0;
@@ -560,10 +603,16 @@ class GCCA {
   void Process(State *state) {
     ReadKnobs(/* force_update= */false);
 
-    // Always poll Gate In 1 so edge detection stays synchronized across
-    // mode switches.
+    // Always poll Gate In 1 and Gate In 2 so edge detection stays synchronized
+    // across mode switches.
     Gate_::State gate_state = Gate_::OFF;
     bool gate_changed = gate_in_.GetStateIfChange(&gate_state);
+
+    Gate_::State bank_gate_state = Gate_::OFF;
+    bool bank_gate_changed = bank_gate_in_.GetStateIfChange(&bank_gate_state);
+    if (!tuning_mode_ && bank_gate_changed && bank_gate_state == Gate_::ON) {
+      ToggleChordBank();
+    }
 
     // Determine playback trigger source from the 2-position toggle switch:
     //   UP   -> Gate-controlled (advance on Gate In 1 rising edge)
@@ -608,11 +657,13 @@ class GCCA {
       LOG_INFO("Gate In 1 received (muted: notes=0)");
     }
 
-    // Service the 10ms trigger pulse on Gate Out 1 and update the LED
-    // (rapid mode-flash indicator takes priority over trigger mirroring).
+    // Service the 10ms trigger pulses on Gate Out 1 (note) and Gate Out 2
+    // (chord start) and update the LED (bank/scale confirmation flashes take
+    // priority over chord-start mirroring).
     gate_out_.UpdatePulse();
+    chord_gate_out_.UpdatePulse();
     if (!UpdateLedFlash()) {
-      SyncLedToGateOut();
+      SyncLedToChordGateOut();
     }
   }
 
@@ -655,31 +706,60 @@ class GCCA {
   }
 
   // Play the current note in the chord sequence, emit the 10ms trigger pulse
-  // on Gate Out 1, and advance the step index.
+  // on Gate Out 1 (and Gate Out 2 + LED flash on step 0), and advance the step.
   void PlayNextNote() {
     if (num_notes_ == 0) {
       return;
     }
-    if (current_step_ >= num_notes_) {
+
+    bool is_j6 = (chord_bank_ == ChordBank::J6);
+    size_t active_notes = num_notes_;
+    if (is_j6) {
+      size_t chord_note_count =
+          J6ChordNoteCount(kJ6ChordTable[chord_index_].chords[root_semitone_]);
+      if (active_notes > chord_note_count) {
+        active_notes = chord_note_count;
+      }
+    }
+    if (active_notes == 0) {
+      return;
+    }
+    if (current_step_ >= active_notes) {
       current_step_ = 0;
     }
 
-    const Chord &chord = kChordTable[chord_index_];
-    float root_voltage = static_cast<float>(octave_) + SemitonesToVolts(root_semitone_);
-    float raw_voltage = root_voltage + chord.notes_v[current_step_];
-    int note_semitone = static_cast<int>(raw_voltage * 12.0f + 0.5f);
+    bool chord_start = (current_step_ == 0);
+    float raw_voltage = 0.0f;
+    if (is_j6) {
+      const J6Chord &j6_chord = kJ6ChordTable[chord_index_].chords[root_semitone_];
+      raw_voltage = static_cast<float>(octave_) +
+                    SemitonesToVolts(j6_chord.notes[current_step_]);
+    } else {
+      const Chord &chord = kChordTable[chord_index_];
+      float root_voltage = static_cast<float>(octave_) +
+                           SemitonesToVolts(root_semitone_);
+      raw_voltage = root_voltage + chord.notes_v[current_step_];
+    }
+
+    int note_semitone = static_cast<int>(std::floor(raw_voltage * 12.0f + 0.5f));
     float tune_v = GetSemitoneTuneVolts(note_semitone);
     float calibrated_voltage = CalibratePitchVolts(raw_voltage) + tune_v;
     float clamped_voltage = Clamp(calibrated_voltage, kMinCvOutVolts, kMaxCvOutVolts);
 
-    // Output 1V/oct pitch CV first so it settles before the trigger pulse fires.
+    // Output 1V/oct pitch CV first so it settles before the trigger pulses fire.
     cv_out_.SetVoltage(clamped_voltage);
     last_voltage_ = clamped_voltage;
 
-    // Emit the 10ms trigger on Gate Out 1.
+    // Emit the 10ms trigger on Gate Out 1 (every note).
     gate_out_.ArmPulse(trig_length_ms_);
     gate_out_.UpdatePulse();
-    SyncLedToGateOut();
+
+    // Emit the 10ms trigger on Gate Out 2 and flash the LED at chord start.
+    if (chord_start) {
+      chord_gate_out_.ArmPulse(trig_length_ms_);
+      chord_gate_out_.UpdatePulse();
+    }
+    SyncLedToChordGateOut();
 
     last_note_time_ms_ = System::GetNow();
 
@@ -687,33 +767,67 @@ class GCCA {
     char note_name[16];
     FormatNoteFromVolts(raw_voltage, note_name, sizeof(note_name));
     float tune_cents = tune_v * 1200.0f;
-    if (calibrated_voltage < kMinCvOutVolts || calibrated_voltage > kMaxCvOutVolts) {
-      LOG_INFO("Play: %s (root=%s%d, chord=%s, step=%u/%u, cv=%sV [clamped from %sV], tune=%s%sc)",
-               note_name,
-               kNoteNames[root_semitone_],
-               octave_,
-               chord.name,
-               static_cast<unsigned int>(current_step_ + 1),
-               static_cast<unsigned int>(num_notes_),
-               f2a(clamped_voltage),
-               f2a(calibrated_voltage),
-               (tune_cents >= 0.0f) ? "+" : "",
-               f2a(tune_cents));
+    bool clamped = (calibrated_voltage < kMinCvOutVolts ||
+                    calibrated_voltage > kMaxCvOutVolts);
+    if (is_j6) {
+      const J6ChordSet &j6_set = kJ6ChordTable[chord_index_];
+      const J6Chord &j6_chord = j6_set.chords[root_semitone_];
+      if (clamped) {
+        LOG_INFO("Play: %s (set=%s, key=%s [%s], oct=%d, step=%u/%u, cv=%sV [clamped from %sV], tune=%s%sc)",
+                 note_name,
+                 j6_set.name,
+                 kNoteNames[root_semitone_],
+                 j6_chord.name,
+                 octave_,
+                 static_cast<unsigned int>(current_step_ + 1),
+                 static_cast<unsigned int>(active_notes),
+                 f2a(clamped_voltage),
+                 f2a(calibrated_voltage),
+                 (tune_cents >= 0.0f) ? "+" : "",
+                 f2a(tune_cents));
+      } else {
+        LOG_INFO("Play: %s (set=%s, key=%s [%s], oct=%d, step=%u/%u, cv=%sV, tune=%s%sc)",
+                 note_name,
+                 j6_set.name,
+                 kNoteNames[root_semitone_],
+                 j6_chord.name,
+                 octave_,
+                 static_cast<unsigned int>(current_step_ + 1),
+                 static_cast<unsigned int>(active_notes),
+                 f2a(clamped_voltage),
+                 (tune_cents >= 0.0f) ? "+" : "",
+                 f2a(tune_cents));
+      }
     } else {
-      LOG_INFO("Play: %s (root=%s%d, chord=%s, step=%u/%u, cv=%sV, tune=%s%sc)",
-               note_name,
-               kNoteNames[root_semitone_],
-               octave_,
-               chord.name,
-               static_cast<unsigned int>(current_step_ + 1),
-               static_cast<unsigned int>(num_notes_),
-               f2a(clamped_voltage),
-               (tune_cents >= 0.0f) ? "+" : "",
-               f2a(tune_cents));
+      const Chord &chord = kChordTable[chord_index_];
+      if (clamped) {
+        LOG_INFO("Play: %s (root=%s%d, chord=%s, step=%u/%u, cv=%sV [clamped from %sV], tune=%s%sc)",
+                 note_name,
+                 kNoteNames[root_semitone_],
+                 octave_,
+                 chord.name,
+                 static_cast<unsigned int>(current_step_ + 1),
+                 static_cast<unsigned int>(active_notes),
+                 f2a(clamped_voltage),
+                 f2a(calibrated_voltage),
+                 (tune_cents >= 0.0f) ? "+" : "",
+                 f2a(tune_cents));
+      } else {
+        LOG_INFO("Play: %s (root=%s%d, chord=%s, step=%u/%u, cv=%sV, tune=%s%sc)",
+                 note_name,
+                 kNoteNames[root_semitone_],
+                 octave_,
+                 chord.name,
+                 static_cast<unsigned int>(current_step_ + 1),
+                 static_cast<unsigned int>(active_notes),
+                 f2a(clamped_voltage),
+                 (tune_cents >= 0.0f) ? "+" : "",
+                 f2a(tune_cents));
+      }
     }
 #endif
 
-    current_step_ = (current_step_ + 1) % num_notes_;
+    current_step_ = (current_step_ + 1) % active_notes;
   }
 
   void PrintTuningTable() const {
@@ -741,28 +855,82 @@ class GCCA {
   }
 
   void Print() const {
-    LOG_INFO("GCCA [%s]: chord=%s (%u/%u), notes=%u/%u, root=%s%d (%u-note), "
-             "interval=%lums, trig=%lums, step=%u, cv=%sV, cv1=%sV",
-             tuning_mode_ ? "TUNING" : "PLAY",
-             kChordTable[chord_index_].name,
-             static_cast<unsigned int>(chord_index_ + 1),
-             static_cast<unsigned int>(kNumChords),
-             static_cast<unsigned int>(num_notes_),
-             static_cast<unsigned int>(kMaxNotes),
-             kNoteNames[root_semitone_],
-             octave_,
-             static_cast<unsigned int>(
-               (root_scale_ == RootScale::CHROMATIC)
-                 ? static_cast<size_t>(kNumSemitonesPerOctave)
-                 : kNumNaturalRoots),
-             static_cast<unsigned long>(loop_interval_ms_),
-             static_cast<unsigned long>(trig_length_ms_),
-             static_cast<unsigned int>(current_step_),
-             f2a(last_voltage_),
-             f2a(cv1_volts_));
+#ifdef LOG_ON
+    unsigned int scale_notes = static_cast<unsigned int>(
+        (root_scale_ == RootScale::CHROMATIC)
+          ? static_cast<size_t>(kNumSemitonesPerOctave)
+          : kNumNaturalRoots);
+    if (chord_bank_ == ChordBank::J6) {
+      const J6ChordSet &j6_set = kJ6ChordTable[chord_index_];
+      const J6Chord &j6_chord = j6_set.chords[root_semitone_];
+      LOG_INFO("GCCA [%s/J-6]: set=%s (%u/%u), key=%s [%s], oct=%d, notes=%u/%u, "
+               "scale=%u-note, interval=%lums, trig=%lums, step=%u, cv=%sV, cv1=%sV",
+               tuning_mode_ ? "TUNING" : "PLAY",
+               j6_set.name,
+               static_cast<unsigned int>(chord_index_ + 1),
+               static_cast<unsigned int>(kNumJ6Sets),
+               kNoteNames[root_semitone_],
+               j6_chord.name,
+               octave_,
+               static_cast<unsigned int>(num_notes_),
+               static_cast<unsigned int>(kJ6MaxNotes),
+               scale_notes,
+               static_cast<unsigned long>(loop_interval_ms_),
+               static_cast<unsigned long>(trig_length_ms_),
+               static_cast<unsigned int>(current_step_),
+               f2a(last_voltage_),
+               f2a(cv1_volts_));
+    } else {
+      LOG_INFO("GCCA [%s/BUILT-IN]: chord=%s (%u/%u), notes=%u/%u, root=%s%d (%u-note), "
+               "interval=%lums, trig=%lums, step=%u, cv=%sV, cv1=%sV",
+               tuning_mode_ ? "TUNING" : "PLAY",
+               kChordTable[chord_index_].name,
+               static_cast<unsigned int>(chord_index_ + 1),
+               static_cast<unsigned int>(kNumChords),
+               static_cast<unsigned int>(num_notes_),
+               static_cast<unsigned int>(kMaxNotes),
+               kNoteNames[root_semitone_],
+               octave_,
+               scale_notes,
+               static_cast<unsigned long>(loop_interval_ms_),
+               static_cast<unsigned long>(trig_length_ms_),
+               static_cast<unsigned int>(current_step_),
+               f2a(last_voltage_),
+               f2a(cv1_volts_));
+    }
+#endif
   }
 
  private:
+  size_t ActiveMaxNotes() const {
+    return (chord_bank_ == ChordBank::J6) ? kJ6MaxNotes : kMaxNotes;
+  }
+
+  size_t ActiveChordCount() const {
+    return (chord_bank_ == ChordBank::J6) ? kNumJ6Sets : kNumChords;
+  }
+
+  bool UpdateNumNotesFromKnob(float notes_val) {
+    notes_val = Clamp(notes_val, 0.0f, 1.0f);
+    size_t max_notes = ActiveMaxNotes();
+    size_t new_num_notes = static_cast<size_t>(notes_val * (max_notes + 1));
+    if (new_num_notes > max_notes) {
+      new_num_notes = max_notes;
+    }
+    if (new_num_notes != num_notes_) {
+      bool was_silent = (num_notes_ == 0);
+      num_notes_ = new_num_notes;
+      if (num_notes_ == 0 || current_step_ >= num_notes_) {
+        current_step_ = 0;
+      }
+      if (was_silent && num_notes_ > 0) {
+        last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
+      }
+      return true;
+    }
+    return false;
+  }
+
   void ReadKnobs(bool force_update) {
     bool changed = false;
 
@@ -770,7 +938,7 @@ class GCCA {
     //   - TUNING mode: adjusts +/- 1 semitone (-1/12 V .. +1/12 V, 0 at noon)
     //     for the selected note (octave_ * 12 + tune_semitone_) once turned.
     //   - Normal mode: combined with bipolar CV In 1 (-5V..+5V) to select the
-    //     active chord from kChordTable via ShapeChordControl().
+    //     active chord (built-in bank) or J-6 set (J-6 bank) via ShapeChordControl().
     if (tuning_mode_) {
       if (!force_update) {
         float tune_val = 0.0f;
@@ -809,9 +977,10 @@ class GCCA {
         float combined = Clamp(chord_knob_val_ + (cv1_volts_ / kCv1FullSpanVolts),
                                0.0f, 1.0f);
         float shaped = ShapeChordControl(combined);
-        size_t new_chord = static_cast<size_t>(shaped * kNumChords);
-        if (new_chord >= kNumChords) {
-          new_chord = kNumChords - 1;
+        size_t chord_count = ActiveChordCount();
+        size_t new_chord = static_cast<size_t>(shaped * chord_count);
+        if (new_chord >= chord_count) {
+          new_chord = chord_count - 1;
         }
         if (new_chord != chord_index_) {
           chord_index_ = new_chord;
@@ -841,24 +1010,11 @@ class GCCA {
       }
     }
 
-    // Knob 3 (CV_3): number of notes to play (0 .. kMaxNotes) in normal mode.
+    // Knob 3 (CV_3): number of notes to play (0 .. ActiveMaxNotes()) in normal mode.
     if (!tuning_mode_) {
       float notes_val = 0.0f;
       if (notes_knob_.GetCalibratedValueAndIndicateChange(&notes_val) || force_update) {
-        notes_val = Clamp(notes_val, 0.0f, 1.0f);
-        size_t new_num_notes = static_cast<size_t>(notes_val * (kMaxNotes + 1));
-        if (new_num_notes > kMaxNotes) {
-          new_num_notes = kMaxNotes;
-        }
-        if (new_num_notes != num_notes_) {
-          bool was_silent = (num_notes_ == 0);
-          num_notes_ = new_num_notes;
-          if (num_notes_ == 0 || current_step_ >= num_notes_) {
-            current_step_ = 0;
-          }
-          if (was_silent && num_notes_ > 0) {
-            last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
-          }
+        if (UpdateNumNotesFromKnob(notes_val)) {
           changed = true;
         }
       }
@@ -1009,11 +1165,11 @@ class GCCA {
     MaybeMemorizeLed(led_);
   }
 
-  void SyncLedToGateOut() {
+  void SyncLedToChordGateOut() {
     if (tuning_mode_ || led_flash_remaining_ > 0) {
       return;
     }
-    bool gate_high = (gate_out_.GetState() == Gate_::ON);
+    bool gate_high = (chord_gate_out_.GetState() == Gate_::ON);
     if (gate_high != led_is_on_) {
       led_is_on_ = gate_high;
       MaybeOnOffLed(led_, led_is_on_);
@@ -1025,6 +1181,7 @@ class GCCA {
 
   bool tuning_mode_;
   bool prev_auto_loop_;
+  ChordBank chord_bank_;
   RootScale root_scale_;
   size_t num_notes_;
   int octave_;
@@ -1046,7 +1203,9 @@ class GCCA {
 
   CVOut cv_out_;
   InGate gate_in_;
+  InGate bank_gate_in_;
   OutGate gate_out_;
+  OutGate chord_gate_out_;
   ToggleSwitch toggle_;
 
   LED *led_;
