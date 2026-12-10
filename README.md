@@ -144,6 +144,9 @@ Jazz, EDM, and Modern chord sets (DOWN, up to 4 notes).
   Down = 24-set J-6 chord table (up to 4 notes).
 - **Gate In 1 (`B10`)**: External clock/trigger input; each rising edge
   advances to the next note in the chord.
+- **Gate In 2 (`B9`)**: Rising-edge pulse triggers the same action as a short
+  push-button press (toggles 12 chromatic / 7 natural keys in normal mode, or
+  resets the active note's trim in Tuning Mode).
 - **Gate Out 2 (`B6`) & Faceplate LED**: Emits a 10ms pulse on Gate Out 2 and
   flashes the LED once at the start of each chord in normal mode.
 - **Push Button**: Always starts running on power-up. **Short press** in normal

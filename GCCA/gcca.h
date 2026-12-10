@@ -37,6 +37,9 @@
 //                      (selected note pulses automatically every loop_interval_ms).
 //                      Always starts running on power-up.
 //   - Gate In 1 (B10): External clock/trigger input (advances on rising edge)
+//   - Gate In 2 (B9):  Rising-edge pulse triggers the same action as a short
+//                      push-button press (toggles 12 chromatic / 7 natural
+//                      scale in normal mode; resets current trim in TUNING mode)
 //   - Gate Out 1 (B5): Emits a 10ms trigger pulse each time a note is played
 //   - Gate Out 2 (B6): Emits a 10ms trigger pulse at the start of each chord
 //   - CV Out 1:        1V/oct pitch CV output (0.0V .. 5.0V)
@@ -176,6 +179,27 @@ inline float Clamp(float v, float lo, float hi) {
     return hi;
   }
   return v;
+}
+
+// Discrete bin hysteresis (+/-10% of one bin width on each side = 20% total
+// deadband around bin boundaries) to eliminate ADC/CV boundary chatter.
+constexpr float kBinHysteresis = 0.10f;
+
+// Quantize a normalized control [0.0, 1.0] into [0, count - 1] with
+// Schmitt-trigger hysteresis around current_bin. Passing force_update = true
+// bypasses hysteresis so boot, bank switches, and scale switches snap cleanly.
+inline size_t QuantizeWithHysteresis(float val, size_t count,
+                                     size_t current_bin, bool force_update) {
+  float scaled = Clamp(val, 0.0f, 1.0f) * static_cast<float>(count);
+  if (!force_update && current_bin < count) {
+    float lo = static_cast<float>(current_bin) - kBinHysteresis;
+    float hi = static_cast<float>(current_bin + 1) + kBinHysteresis;
+    if (scaled >= lo && scaled <= hi) {
+      return current_bin;
+    }
+  }
+  size_t bin = static_cast<size_t>(scaled);
+  return (bin >= count) ? (count - 1) : bin;
 }
 
 // Non-linear shaping curve for Knob 1 + CV1 in [0.0, 1.0]:
@@ -402,6 +426,7 @@ class GCCA {
     num_notes_(0),
     octave_(kMinOctave),
     root_semitone_(0),
+    root_bin_index_(0),
     tune_semitone_(0),
     chord_index_(0),
     current_step_(0),
@@ -426,6 +451,7 @@ class GCCA {
     cv_in4_(CreateCVIn4()),
     cv_out_(),
     gate_in_(CreateInGate1()),
+    button_gate_in_(CreateInGate2()),
     gate_out_(CreateOutGate1()),
     chord_gate_out_(CreateOutGate2()),
     toggle_(),
@@ -440,6 +466,7 @@ class GCCA {
   // Always starts running immediately on power-up.
   bool Init(State *state = nullptr) {
     gate_in_.Init();
+    button_gate_in_.Init();
     gate_out_.Init();
     chord_gate_out_.Init();
     toggle_.Init();
@@ -475,6 +502,7 @@ class GCCA {
     debug_ = enable;
     if (enable) {
       gate_in_.SetDebug();
+      button_gate_in_.SetDebug();
       gate_out_.SetDebug();
       chord_gate_out_.SetDebug();
       cv_out_.SetDebug();
@@ -496,7 +524,11 @@ class GCCA {
     led_flash_remaining_ = 0;
     // Read Knob 4 immediately for the target semitone (C..B), and snapshot
     // Knob 1 so saved trims are preserved until Knob 1 physically moves.
-    tune_semitone_ = MapKnobToChromaticSemitone(root_note_knob_.GetCalibratedValue());
+    tune_semitone_ = static_cast<int>(
+        QuantizeWithHysteresis(root_note_knob_.GetCalibratedValue(),
+                               static_cast<size_t>(kNumSemitonesPerOctave),
+                               static_cast<size_t>(tune_semitone_),
+                               /* force_update= */true));
     chord_tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
     last_note_time_ms_ = System::GetNow() - loop_interval_ms_;
     UpdateTuningLed();
@@ -568,8 +600,8 @@ class GCCA {
                     : RootScale::CHROMATIC;
     ReadKnobAndCv(root_note_knob_, cv_in4_, &root_knob_val_, &cv4_volts_,
                   /* force_update= */true);
-    root_semitone_ = MapKnobToRootSemitone(
-        CombineKnobAndCv(root_knob_val_, cv4_volts_));
+    UpdateRootFromControl(CombineKnobAndCv(root_knob_val_, cv4_volts_),
+                          /* force_update= */true);
     bool is_chromatic = (root_scale_ == RootScale::CHROMATIC);
     size_t note_count = is_chromatic
                           ? static_cast<size_t>(kNumSemitonesPerOctave)
@@ -581,6 +613,17 @@ class GCCA {
              static_cast<unsigned int>(note_count),
              kNoteNames[root_semitone_],
              octave_);
+  }
+
+  // Handle a short push-button press (or a rising-edge pulse on Gate In 2 / B9):
+  // resets the active note's trim in TUNING mode, or toggles Knob 4 between
+  // 12 chromatic keys and 7 natural keys in normal mode.
+  void HandleShortPress() {
+    if (tuning_mode_) {
+      ResetCurrentNoteTune();
+    } else {
+      ToggleRootScale();
+    }
   }
 
   // Switch between built-in chord table (UP, up to 5 notes) and
@@ -597,7 +640,8 @@ class GCCA {
     }
     ReadKnobAndCv(notes_knob_, cv_in3_, &notes_knob_val_, &cv3_volts_,
                   /* force_update= */true);
-    UpdateNumNotesFromControl(CombineKnobAndCv(notes_knob_val_, cv3_volts_));
+    UpdateNumNotesFromControl(CombineKnobAndCv(notes_knob_val_, cv3_volts_),
+                              /* force_update= */true);
     LOG_INFO("Chord bank -> %s (max_notes=%u)",
              (chord_bank_ == ChordBank::J6) ? "J-6" : "BUILT-IN",
              static_cast<unsigned int>(ActiveMaxNotes()));
@@ -614,10 +658,16 @@ class GCCA {
   void Process(State *state) {
     ReadKnobs(/* force_update= */false);
 
-    // Always poll Gate In 1 so edge detection stays synchronized across
-    // mode switches.
+    // Always poll Gate In 1 and Gate In 2 so edge detection stays synchronized
+    // across mode switches.
     Gate_::State gate_state = Gate_::OFF;
     bool gate_changed = gate_in_.GetStateIfChange(&gate_state);
+
+    Gate_::State button_gate_state = Gate_::OFF;
+    bool button_gate_changed = button_gate_in_.GetStateIfChange(&button_gate_state);
+    if (button_gate_changed && button_gate_state == Gate_::ON) {
+      HandleShortPress();
+    }
 
     // Poll Toggle Switch B8: UP = Built-in chord bank, DOWN = J-6 chord bank.
     ChordBank desired_bank = toggle_.IsDown() ? ChordBank::J6 : ChordBank::BUILTIN;
@@ -923,18 +973,45 @@ class GCCA {
     return (chord_bank_ == ChordBank::J6) ? kNumJ6Sets : kNumChords;
   }
 
-  bool UpdateNumNotesFromControl(float notes_val) {
-    notes_val = Clamp(notes_val, 0.0f, 1.0f);
+  bool UpdateNumNotesFromControl(float notes_val, bool force_update) {
     size_t max_notes = ActiveMaxNotes();
-    size_t new_num_notes = static_cast<size_t>(notes_val * (max_notes + 1));
-    if (new_num_notes > max_notes) {
-      new_num_notes = max_notes;
-    }
+    size_t new_num_notes = QuantizeWithHysteresis(notes_val, max_notes + 1,
+                                                  num_notes_, force_update);
     if (new_num_notes != num_notes_) {
       num_notes_ = new_num_notes;
       if (num_notes_ == 0 || current_step_ >= num_notes_) {
         current_step_ = 0;
       }
+      return true;
+    }
+    return false;
+  }
+
+  bool UpdateOctaveFromControl(float control_val, bool force_update) {
+    size_t num_octaves = static_cast<size_t>((kMaxOctave - kMinOctave) + 1);
+    size_t cur_bin = static_cast<size_t>(octave_ - kMinOctave);
+    size_t new_bin = QuantizeWithHysteresis(control_val, num_octaves,
+                                            cur_bin, force_update);
+    int new_octave = kMinOctave + static_cast<int>(new_bin);
+    if (new_octave != octave_) {
+      octave_ = new_octave;
+      return true;
+    }
+    return false;
+  }
+
+  bool UpdateRootFromControl(float control_val, bool force_update) {
+    size_t count = (root_scale_ == RootScale::CHROMATIC)
+                     ? static_cast<size_t>(kNumSemitonesPerOctave)
+                     : kNumNaturalRoots;
+    size_t new_bin = QuantizeWithHysteresis(control_val, count,
+                                            root_bin_index_, force_update);
+    root_bin_index_ = new_bin;
+    int new_root = (root_scale_ == RootScale::CHROMATIC)
+                     ? static_cast<int>(new_bin)
+                     : kNaturalRootSemitones[new_bin];
+    if (new_root != root_semitone_) {
+      root_semitone_ = new_root;
       return true;
     }
     return false;
@@ -971,11 +1048,8 @@ class GCCA {
                              &chord_knob_val_, &cv1_volts_, force_update)) {
       float combined = CombineKnobAndCv(chord_knob_val_, cv1_volts_);
       float shaped = ShapeChordControl(combined);
-      size_t chord_count = ActiveChordCount();
-      size_t new_chord = static_cast<size_t>(shaped * chord_count);
-      if (new_chord >= chord_count) {
-        new_chord = chord_count - 1;
-      }
+      size_t new_chord = QuantizeWithHysteresis(shaped, ActiveChordCount(),
+                                                chord_index_, force_update);
       if (new_chord != chord_index_) {
         chord_index_ = new_chord;
         changed = true;
@@ -987,14 +1061,7 @@ class GCCA {
     if (tuning_mode_) {
       float octave_val = 0.0f;
       if (octave_knob_.GetCalibratedValueAndIndicateChange(&octave_val) || force_update) {
-        octave_val = Clamp(octave_val, 0.0f, 1.0f);
-        int num_octaves = (kMaxOctave - kMinOctave) + 1;
-        int new_octave = kMinOctave + static_cast<int>(octave_val * num_octaves);
-        if (new_octave > kMaxOctave) {
-          new_octave = kMaxOctave;
-        }
-        if (new_octave != octave_) {
-          octave_ = new_octave;
+        if (UpdateOctaveFromControl(octave_val, force_update)) {
           // Immediately read and apply Knob 1's current tuning value when
           // jumping to a new octave in TUNING mode.
           ApplyKnob1TuneToCurrentNote();
@@ -1003,13 +1070,7 @@ class GCCA {
     } else if (ReadKnobAndCv(octave_knob_, cv_in2_,
                              &octave_knob_val_, &cv2_volts_, force_update)) {
       float combined = CombineKnobAndCv(octave_knob_val_, cv2_volts_);
-      int num_octaves = (kMaxOctave - kMinOctave) + 1;
-      int new_octave = kMinOctave + static_cast<int>(combined * num_octaves);
-      if (new_octave > kMaxOctave) {
-        new_octave = kMaxOctave;
-      }
-      if (new_octave != octave_) {
-        octave_ = new_octave;
+      if (UpdateOctaveFromControl(combined, force_update)) {
         changed = true;
       }
     }
@@ -1020,7 +1081,7 @@ class GCCA {
       if (ReadKnobAndCv(notes_knob_, cv_in3_,
                         &notes_knob_val_, &cv3_volts_, force_update)) {
         float combined = CombineKnobAndCv(notes_knob_val_, cv3_volts_);
-        if (UpdateNumNotesFromControl(combined)) {
+        if (UpdateNumNotesFromControl(combined, force_update)) {
           changed = true;
         }
       }
@@ -1033,7 +1094,11 @@ class GCCA {
     if (tuning_mode_) {
       float note_val = 0.0f;
       if (root_note_knob_.GetCalibratedValueAndIndicateChange(&note_val)) {
-        int new_semi = MapKnobToChromaticSemitone(note_val);
+        int new_semi = static_cast<int>(
+            QuantizeWithHysteresis(note_val,
+                                   static_cast<size_t>(kNumSemitonesPerOctave),
+                                   static_cast<size_t>(tune_semitone_),
+                                   /* force_update= */false));
         if (new_semi != tune_semitone_) {
           tune_semitone_ = new_semi;
           // Immediately read and apply Knob 1's current tuning value when
@@ -1044,9 +1109,7 @@ class GCCA {
     } else if (ReadKnobAndCv(root_note_knob_, cv_in4_,
                              &root_knob_val_, &cv4_volts_, force_update)) {
       float combined = CombineKnobAndCv(root_knob_val_, cv4_volts_);
-      int new_root = MapKnobToRootSemitone(combined);
-      if (new_root != root_semitone_) {
-        root_semitone_ = new_root;
+      if (UpdateRootFromControl(combined, force_update)) {
         changed = true;
       }
     }
@@ -1105,27 +1168,6 @@ class GCCA {
       return 0.0f;
     }
     return semitone_tune_v_[idx];
-  }
-
-  static int MapKnobToChromaticSemitone(float knob_val) {
-    knob_val = Clamp(knob_val, 0.0f, 1.0f);
-    int idx = static_cast<int>(knob_val * kNumSemitonesPerOctave);
-    if (idx >= kNumSemitonesPerOctave) {
-      idx = kNumSemitonesPerOctave - 1;
-    }
-    return idx;
-  }
-
-  int MapKnobToRootSemitone(float knob_val) const {
-    if (root_scale_ == RootScale::CHROMATIC) {
-      return MapKnobToChromaticSemitone(knob_val);
-    }
-    knob_val = Clamp(knob_val, 0.0f, 1.0f);
-    size_t idx = static_cast<size_t>(knob_val * kNumNaturalRoots);
-    if (idx >= kNumNaturalRoots) {
-      idx = kNumNaturalRoots - 1;
-    }
-    return kNaturalRootSemitones[idx];
   }
 
   void StartLedFlash(size_t count) {
@@ -1190,6 +1232,7 @@ class GCCA {
   size_t num_notes_;
   int octave_;
   int root_semitone_;
+  size_t root_bin_index_;
   int tune_semitone_;
   size_t chord_index_;
   size_t current_step_;
@@ -1216,6 +1259,7 @@ class GCCA {
 
   CVOut cv_out_;
   InGate gate_in_;
+  InGate button_gate_in_;
   OutGate gate_out_;
   OutGate chord_gate_out_;
   ToggleSwitch toggle_;
