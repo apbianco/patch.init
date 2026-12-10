@@ -1,28 +1,32 @@
 // Gate Controlled Chord Arpeggiator (GCCA) for Electrosmith patch.Init().
 //
 // Hardware mapping:
-//   - Knob 1 (KNOB_1 / CV_1):
+//   - Knob 1 (KNOB_1 / CV_1) + CV In 1 (CV_IN_1 / CV_5):
 //                      Normal mode: Selects the active chord from kChordTable
 //                      (built-in bank, 24 chords) or the active J-6 chord set
 //                      from kJ6ChordTable (J-6 bank, 24 Jazz/EDM/Modern sets).
-//                      TUNING mode: Adjusts +/- 1 semitone (-100c .. +100c,
+//                      Bipolar CV In 1 (-5V .. +5V) adds directly to Knob 1
+//                      (with Knob 1 at noon, -5V -> min, +5V -> max) through a
+//                      midpoint-centered non-linear curve (slow inside
+//                      [0.375, 0.625], accelerating outside).
+//                      TUNING mode: Knob 1 adjusts +/- 1 semitone (-100c .. +100c,
 //                      0c at noon) for the selected note (octave + semitone)
 //                      and remembers the trim per semitone across C0..B5.
-//   - CV In 1 (CV_IN_1): Bipolar (-5V .. +5V) chord/set modulation added
-//                      directly to Knob 1 in normal mode (with Knob 1 at noon,
-//                      -5V -> min, +5V -> max). Uses a midpoint-centered
-//                      non-linear curve: slow inside midpoint +/- 1/8
-//                      ([0.375, 0.625]), accelerating outside.
-//   - Knob 2 (KNOB_2 / CV_2): Base octave selection (C0 = 0V .. C5 = 5V)
-//   - Knob 3 (KNOB_3 / CV_3): Number of notes to play in the chord sequence
+//   - Knob 2 (KNOB_2 / CV_2) + CV In 2 (CV_IN_2 / CV_6):
+//                      Base octave selection (C0 = 0V .. C5 = 5V). In normal
+//                      mode, bipolar CV In 2 (-5V .. +5V) adds directly to Knob 2.
+//   - Knob 3 (KNOB_3 / CV_3) + CV In 3 (CV_IN_3 / CV_7):
+//                      Number of notes to play in the chord sequence
 //                      (0 = muted .. 5 in built-in bank, 0 .. 4 in J-6 bank;
-//                      ignored in TUNING mode)
-//   - Knob 4 (KNOB_4 / CV_4):
+//                      ignored in TUNING mode). Bipolar CV In 3 (-5V .. +5V)
+//                      adds directly to Knob 3.
+//   - Knob 4 (KNOB_4 / CV_4) + CV In 4 (CV_IN_4 / CV_8):
 //                      Normal mode: Root note (built-in bank) or J-6 key button
 //                      (J-6 bank) — either 12 chromatic keys (C..B) or 7 natural
 //                      keys (C, D, E, F, G, A, B), toggled by short button press.
-//                      TUNING mode: Selects the semitone to tune within the
-//                      current octave (C fully CCW .. B fully CW).
+//                      Bipolar CV In 4 (-5V .. +5V) adds directly to Knob 4.
+//                      TUNING mode: Knob 4 selects the semitone to tune within
+//                      the current octave (C fully CCW .. B fully CW).
 //   - Toggle Switch (B8):
 //                      UP   = Built-in 24-chord bank (up to 5 notes)
 //                      DOWN = Roland J-6 24-set bank (up to 4 notes)
@@ -157,9 +161,9 @@ inline float MapKnobToTuneVolts(float knob_val) {
   return sign * scaled * kTuneMaxVolts;
 }
 
-// CV In 1 bipolar modulation parameters (-5V .. +5V added to Knob 1).
+// Bipolar CV modulation parameters (-5V .. +5V added to Knobs 1..4).
 constexpr float kCvNoiseThresholdVolts = 0.05f;
-constexpr float kCv1FullSpanVolts      = 10.0f;  // -5V..+5V maps to -0.5..+0.5
+constexpr float kCvFullSpanVolts       = 10.0f;  // -5V..+5V maps to -0.5..+0.5
 constexpr float kChordCurveKnee        = 0.125f; // 1/8 above/below midpoint (0.5)
 constexpr float kChordCenterSlope      = 0.4f;   // Slower rate of change near center
 
@@ -404,13 +408,22 @@ class GCCA {
     last_note_time_ms_(0),
     last_voltage_(0.0f),
     chord_knob_val_(0.0f),
+    octave_knob_val_(0.0f),
+    notes_knob_val_(0.0f),
+    root_knob_val_(0.0f),
     cv1_volts_(0.0f),
+    cv2_volts_(0.0f),
+    cv3_volts_(0.0f),
+    cv4_volts_(0.0f),
     semitone_tune_v_{},
     chord_tune_knob_(CreateKnob1()),
     cv_in1_(CreateCVIn1()),
     octave_knob_(CreateKnob2()),
+    cv_in2_(CreateCVIn2()),
     notes_knob_(CreateKnob3()),
+    cv_in3_(CreateCVIn3()),
     root_note_knob_(CreateKnob4()),
+    cv_in4_(CreateCVIn4()),
     cv_out_(),
     gate_in_(CreateInGate1()),
     gate_out_(CreateOutGate1()),
@@ -466,6 +479,9 @@ class GCCA {
       chord_gate_out_.SetDebug();
       cv_out_.SetDebug();
       cv_in1_.SetDebug();
+      cv_in2_.SetDebug();
+      cv_in3_.SetDebug();
+      cv_in4_.SetDebug();
     }
   }
 
@@ -496,8 +512,8 @@ class GCCA {
   }
 
   // Exit TUNING mode: preserve all per-semitone trims, snapshot Knob 1 & Knob 4
-  // so chord_index_ and root_semitone_ don't jump until turned, sync chord bank
-  // with toggle switch B8, and return LED to chord-start mirroring.
+  // and CV inputs so normal-mode values don't jump until moved/modulated, sync
+  // chord bank with toggle switch B8, and return LED to chord-start mirroring.
   void ExitTuningMode(State *state = nullptr) {
     if (!tuning_mode_) {
       return;
@@ -505,6 +521,10 @@ class GCCA {
     tuning_mode_ = false;
     chord_tune_knob_.GetCalibratedValueAndIndicateChange(nullptr);
     root_note_knob_.GetCalibratedValueAndIndicateChange(nullptr);
+    cv_in1_.GetCalibratedValueAndIndicateChange(nullptr);
+    cv_in2_.GetCalibratedValueAndIndicateChange(nullptr);
+    cv_in3_.GetCalibratedValueAndIndicateChange(nullptr);
+    cv_in4_.GetCalibratedValueAndIndicateChange(nullptr);
     SetChordBank(toggle_.IsDown() ? ChordBank::J6 : ChordBank::BUILTIN);
     MaybeOnOffLed(led_, false);
     MaybeMemorizeLed(led_);
@@ -546,7 +566,10 @@ class GCCA {
     root_scale_ = (root_scale_ == RootScale::CHROMATIC)
                     ? RootScale::NATURAL
                     : RootScale::CHROMATIC;
-    root_semitone_ = MapKnobToRootSemitone(root_note_knob_.GetCalibratedValue());
+    ReadKnobAndCv(root_note_knob_, cv_in4_, &root_knob_val_, &cv4_volts_,
+                  /* force_update= */true);
+    root_semitone_ = MapKnobToRootSemitone(
+        CombineKnobAndCv(root_knob_val_, cv4_volts_));
     bool is_chromatic = (root_scale_ == RootScale::CHROMATIC);
     size_t note_count = is_chromatic
                           ? static_cast<size_t>(kNumSemitonesPerOctave)
@@ -572,7 +595,9 @@ class GCCA {
     if (chord_index_ >= chord_count) {
       chord_index_ = chord_count - 1;
     }
-    UpdateNumNotesFromKnob(notes_knob_.GetCalibratedValue());
+    ReadKnobAndCv(notes_knob_, cv_in3_, &notes_knob_val_, &cv3_volts_,
+                  /* force_update= */true);
+    UpdateNumNotesFromControl(CombineKnobAndCv(notes_knob_val_, cv3_volts_));
     LOG_INFO("Chord bank -> %s (max_notes=%u)",
              (chord_bank_ == ChordBank::J6) ? "J-6" : "BUILT-IN",
              static_cast<unsigned int>(ActiveMaxNotes()));
@@ -826,7 +851,7 @@ class GCCA {
       const J6ChordSet &j6_set = kJ6ChordTable[chord_index_];
       const J6Chord &j6_chord = j6_set.chords[root_semitone_];
       LOG_INFO("GCCA [%s/J-6]: set=%s (%u/%u), key=%s [%s], oct=%d, notes=%u/%u, "
-               "scale=%u-note, interval=%lums, trig=%lums, step=%u, cv=%sV, cv1=%sV",
+               "scale=%u-note, step=%u, cv=%sV, cv_in=[%s,%s,%s,%s]V",
                tuning_mode_ ? "TUNING" : "PLAY",
                j6_set.name,
                static_cast<unsigned int>(chord_index_ + 1),
@@ -837,14 +862,15 @@ class GCCA {
                static_cast<unsigned int>(num_notes_),
                static_cast<unsigned int>(kJ6MaxNotes),
                scale_notes,
-               static_cast<unsigned long>(loop_interval_ms_),
-               static_cast<unsigned long>(trig_length_ms_),
                static_cast<unsigned int>(current_step_),
                f2a(last_voltage_),
-               f2a(cv1_volts_));
+               f2a(cv1_volts_),
+               f2a(cv2_volts_),
+               f2a(cv3_volts_),
+               f2a(cv4_volts_));
     } else {
       LOG_INFO("GCCA [%s/BUILT-IN]: chord=%s (%u/%u), notes=%u/%u, root=%s%d (%u-note), "
-               "interval=%lums, trig=%lums, step=%u, cv=%sV, cv1=%sV",
+               "step=%u, cv=%sV, cv_in=[%s,%s,%s,%s]V",
                tuning_mode_ ? "TUNING" : "PLAY",
                kChordTable[chord_index_].name,
                static_cast<unsigned int>(chord_index_ + 1),
@@ -854,16 +880,41 @@ class GCCA {
                kNoteNames[root_semitone_],
                octave_,
                scale_notes,
-               static_cast<unsigned long>(loop_interval_ms_),
-               static_cast<unsigned long>(trig_length_ms_),
                static_cast<unsigned int>(current_step_),
                f2a(last_voltage_),
-               f2a(cv1_volts_));
+               f2a(cv1_volts_),
+               f2a(cv2_volts_),
+               f2a(cv3_volts_),
+               f2a(cv4_volts_));
     }
 #endif
   }
 
  private:
+  static float CombineKnobAndCv(float knob_val, float cv_volts) {
+    return Clamp(knob_val + (cv_volts / kCvFullSpanVolts), 0.0f, 1.0f);
+  }
+
+  static bool ReadKnobAndCv(Knob &knob, CVIn &cv_in,
+                            float *knob_val, float *cv_volts,
+                            bool force_update) {
+    bool input_changed = force_update;
+    float k_val = 0.0f;
+    if (knob.GetCalibratedValueAndIndicateChange(&k_val) || force_update) {
+      *knob_val = Clamp(k_val, 0.0f, 1.0f);
+      input_changed = true;
+    }
+    float c_val = 0.0f;
+    if (cv_in.GetCalibratedValueAndIndicateChange(&c_val) || force_update) {
+      if (std::fabs(c_val) <= kCvNoiseThresholdVolts) {
+        c_val = 0.0f;
+      }
+      *cv_volts = Clamp(c_val, -5.0f, 5.0f);
+      input_changed = true;
+    }
+    return input_changed;
+  }
+
   size_t ActiveMaxNotes() const {
     return (chord_bank_ == ChordBank::J6) ? kJ6MaxNotes : kMaxNotes;
   }
@@ -872,7 +923,7 @@ class GCCA {
     return (chord_bank_ == ChordBank::J6) ? kNumJ6Sets : kNumChords;
   }
 
-  bool UpdateNumNotesFromKnob(float notes_val) {
+  bool UpdateNumNotesFromControl(float notes_val) {
     notes_val = Clamp(notes_val, 0.0f, 1.0f);
     size_t max_notes = ActiveMaxNotes();
     size_t new_num_notes = static_cast<size_t>(notes_val * (max_notes + 1));
@@ -892,9 +943,9 @@ class GCCA {
   void ReadKnobs(bool force_update) {
     bool changed = false;
 
-    // Knob 1 (CV_1):
-    //   - TUNING mode: adjusts +/- 1 semitone (-1/12 V .. +1/12 V, 0 at noon)
-    //     for the selected note (octave_ * 12 + tune_semitone_) once turned.
+    // Knob 1 (CV_1) + CV In 1 (CV_5):
+    //   - TUNING mode: Knob 1 adjusts +/- 1 semitone (-1/12 V .. +1/12 V,
+    //     0 at noon) for the selected note once turned; CV In 1 ignored.
     //   - Normal mode: combined with bipolar CV In 1 (-5V..+5V) to select the
     //     active chord (built-in bank) or J-6 set (J-6 bank) via ShapeChordControl().
     if (tuning_mode_) {
@@ -916,72 +967,69 @@ class GCCA {
                    f2a(new_tune_v));
         }
       }
-    } else {
-      bool chord_input_changed = force_update;
-      float chord_val = 0.0f;
-      if (chord_tune_knob_.GetCalibratedValueAndIndicateChange(&chord_val) || force_update) {
-        chord_knob_val_ = Clamp(chord_val, 0.0f, 1.0f);
-        chord_input_changed = true;
+    } else if (ReadKnobAndCv(chord_tune_knob_, cv_in1_,
+                             &chord_knob_val_, &cv1_volts_, force_update)) {
+      float combined = CombineKnobAndCv(chord_knob_val_, cv1_volts_);
+      float shaped = ShapeChordControl(combined);
+      size_t chord_count = ActiveChordCount();
+      size_t new_chord = static_cast<size_t>(shaped * chord_count);
+      if (new_chord >= chord_count) {
+        new_chord = chord_count - 1;
       }
-      float cv1_val = 0.0f;
-      if (cv_in1_.GetCalibratedValueAndIndicateChange(&cv1_val) || force_update) {
-        if (std::fabs(cv1_val) <= kCvNoiseThresholdVolts) {
-          cv1_val = 0.0f;
-        }
-        cv1_volts_ = Clamp(cv1_val, -5.0f, 5.0f);
-        chord_input_changed = true;
-      }
-      if (chord_input_changed) {
-        float combined = Clamp(chord_knob_val_ + (cv1_volts_ / kCv1FullSpanVolts),
-                               0.0f, 1.0f);
-        float shaped = ShapeChordControl(combined);
-        size_t chord_count = ActiveChordCount();
-        size_t new_chord = static_cast<size_t>(shaped * chord_count);
-        if (new_chord >= chord_count) {
-          new_chord = chord_count - 1;
-        }
-        if (new_chord != chord_index_) {
-          chord_index_ = new_chord;
-          changed = true;
-        }
+      if (new_chord != chord_index_) {
+        chord_index_ = new_chord;
+        changed = true;
       }
     }
 
-    // Knob 2 (CV_2): base octave selection (C0 .. C5).
-    float octave_val = 0.0f;
-    if (octave_knob_.GetCalibratedValueAndIndicateChange(&octave_val) || force_update) {
-      octave_val = Clamp(octave_val, 0.0f, 1.0f);
+    // Knob 2 (CV_2) + CV In 2 (CV_6): base octave selection (C0 .. C5).
+    // In TUNING mode, CV In 2 is ignored so external modulation cannot disturb tuning.
+    if (tuning_mode_) {
+      float octave_val = 0.0f;
+      if (octave_knob_.GetCalibratedValueAndIndicateChange(&octave_val) || force_update) {
+        octave_val = Clamp(octave_val, 0.0f, 1.0f);
+        int num_octaves = (kMaxOctave - kMinOctave) + 1;
+        int new_octave = kMinOctave + static_cast<int>(octave_val * num_octaves);
+        if (new_octave > kMaxOctave) {
+          new_octave = kMaxOctave;
+        }
+        if (new_octave != octave_) {
+          octave_ = new_octave;
+          // Immediately read and apply Knob 1's current tuning value when
+          // jumping to a new octave in TUNING mode.
+          ApplyKnob1TuneToCurrentNote();
+        }
+      }
+    } else if (ReadKnobAndCv(octave_knob_, cv_in2_,
+                             &octave_knob_val_, &cv2_volts_, force_update)) {
+      float combined = CombineKnobAndCv(octave_knob_val_, cv2_volts_);
       int num_octaves = (kMaxOctave - kMinOctave) + 1;
-      int new_octave = kMinOctave + static_cast<int>(octave_val * num_octaves);
+      int new_octave = kMinOctave + static_cast<int>(combined * num_octaves);
       if (new_octave > kMaxOctave) {
         new_octave = kMaxOctave;
       }
       if (new_octave != octave_) {
         octave_ = new_octave;
-        if (tuning_mode_) {
-          // Immediately read and apply Knob 1's current tuning value when
-          // jumping to a new octave in TUNING mode.
-          ApplyKnob1TuneToCurrentNote();
-        } else {
-          changed = true;
-        }
+        changed = true;
       }
     }
 
-    // Knob 3 (CV_3): number of notes to play (0 .. ActiveMaxNotes()) in normal mode.
+    // Knob 3 (CV_3) + CV In 3 (CV_7): number of notes to play (0 .. ActiveMaxNotes())
+    // in normal mode.
     if (!tuning_mode_) {
-      float notes_val = 0.0f;
-      if (notes_knob_.GetCalibratedValueAndIndicateChange(&notes_val) || force_update) {
-        if (UpdateNumNotesFromKnob(notes_val)) {
+      if (ReadKnobAndCv(notes_knob_, cv_in3_,
+                        &notes_knob_val_, &cv3_volts_, force_update)) {
+        float combined = CombineKnobAndCv(notes_knob_val_, cv3_volts_);
+        if (UpdateNumNotesFromControl(combined)) {
           changed = true;
         }
       }
     }
 
-    // Knob 4 (CV_4):
-    //   - TUNING mode: picks the semitone within the octave (C fully CCW .. B fully CW).
-    //   - Normal mode: selects the root note within the selected octave
-    //     (12 chromatic semitones or 7 natural notes).
+    // Knob 4 (CV_4) + CV In 4 (CV_8):
+    //   - TUNING mode: Knob 4 picks the semitone within the octave (C..B); CV In 4 ignored.
+    //   - Normal mode: combined with bipolar CV In 4 (-5V..+5V) to select the
+    //     root note / J-6 key (12 chromatic or 7 natural).
     if (tuning_mode_) {
       float note_val = 0.0f;
       if (root_note_knob_.GetCalibratedValueAndIndicateChange(&note_val)) {
@@ -993,14 +1041,13 @@ class GCCA {
           ApplyKnob1TuneToCurrentNote();
         }
       }
-    } else {
-      float root_val = 0.0f;
-      if (root_note_knob_.GetCalibratedValueAndIndicateChange(&root_val) || force_update) {
-        int new_root = MapKnobToRootSemitone(root_val);
-        if (new_root != root_semitone_) {
-          root_semitone_ = new_root;
-          changed = true;
-        }
+    } else if (ReadKnobAndCv(root_note_knob_, cv_in4_,
+                             &root_knob_val_, &cv4_volts_, force_update)) {
+      float combined = CombineKnobAndCv(root_knob_val_, cv4_volts_);
+      int new_root = MapKnobToRootSemitone(combined);
+      if (new_root != root_semitone_) {
+        root_semitone_ = new_root;
+        changed = true;
       }
     }
 
@@ -1149,14 +1196,23 @@ class GCCA {
   uint32_t last_note_time_ms_;
   float last_voltage_;
   float chord_knob_val_;
+  float octave_knob_val_;
+  float notes_knob_val_;
+  float root_knob_val_;
   float cv1_volts_;
+  float cv2_volts_;
+  float cv3_volts_;
+  float cv4_volts_;
   float semitone_tune_v_[kNumTuneNotes];
 
   Knob chord_tune_knob_;
   CVIn cv_in1_;
   Knob octave_knob_;
+  CVIn cv_in2_;
   Knob notes_knob_;
+  CVIn cv_in3_;
   Knob root_note_knob_;
+  CVIn cv_in4_;
 
   CVOut cv_out_;
   InGate gate_in_;

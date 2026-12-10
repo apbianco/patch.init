@@ -116,7 +116,7 @@ banks selected by the onboard Toggle Switch (`B8`): the built-in 24-chord
 C-rooted table (UP, up to 5 notes) and the Roland J-6 alternate table of 24
 Jazz, EDM, and Modern chord sets (DOWN, up to 4 notes).
 
-- **Knob 1 (`CV_1`) & CV In 1**:
+- **Knob 1 (`CV_1`) & CV In 1 (`CV_5`)**:
   - **Normal mode**: Selects the active chord (built-in bank, 24 chords) or
     J-6 chord set (J-6 bank: 16 Jazz, 6 EDM, 2 Modern). Bipolar **CV In 1**
     (`-5V` to `+5V`) adds directly to Knob 1 (with Knob 1 at noon, `-5V`
@@ -125,16 +125,19 @@ Jazz, EDM, and Modern chord sets (DOWN, up to 4 notes).
     center and accelerates smoothly toward both ends.
   - **Tuning mode**: Adjusts **`±1` semitone** (`-100` to `+100` cents, `0c` at
     noon) for the selected note (`C0`–`B5`), remembered per semitone across all
-    chords and transpositions.
-- **Knob 2 (`CV_2`)**: Base octave selection (`C0` at minimum to `C5` at
-  maximum).
-- **Knob 3 (`CV_3`)**: Number of notes to play (`0` = muted/no notes .. `5` in
-  built-in bank, `0` .. `4` in J-6 bank; ignored in Tuning Mode).
-- **Knob 4 (`CV_4`)**:
+    chords and transpositions (CV inputs are ignored in Tuning Mode).
+- **Knob 2 (`CV_2`) & CV In 2 (`CV_6`)**: Base octave selection (`C0` at
+  minimum to `C5` at maximum). In normal mode, bipolar **CV In 2** (`-5V` to
+  `+5V`) adds directly to Knob 2.
+- **Knob 3 (`CV_3`) & CV In 3 (`CV_7`)**: Number of notes to play (`0` =
+  muted/no notes .. `5` in built-in bank, `0` .. `4` in J-6 bank; ignored in
+  Tuning Mode). Bipolar **CV In 3** (`-5V` to `+5V`) adds directly to Knob 3.
+- **Knob 4 (`CV_4`) & CV In 4 (`CV_8`)**:
   - **Normal mode**: Selects the root note (built-in bank) or the J-6 key
     button (J-6 bank) — either all **12 chromatic keys** (`C` through `B`) or
     the **7 natural keys** (`C, D, E, F, G, A, B`), toggled by a short
-    push-button press.
+    push-button press. Bipolar **CV In 4** (`-5V` to `+5V`) adds directly to
+    Knob 4.
   - **Tuning mode**: Selects the semitone to tune within the current octave
     (`C` fully CCW through `B` fully CW).
 - **Toggle Switch (`B8`)**: Up = built-in 24-chord table (up to 5 notes);
