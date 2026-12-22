@@ -92,6 +92,13 @@ make LOG=0      # Build with USB logging disabled (omits boot delay on
   `LED` instance can be attached and the faceplate LED will rapidely
   flash when the button has been pressed for more than 1 second.
 
+- `storage.h`: Non-volatile QSPI flash storage layer (`nvram::RecordHeader`,
+  `nvram::StorageSlot<T>`) with a centralized 4 KB-aligned partition table
+  inside the bootloader-safe `0x010000`–`0x03FFFF` QSPI region (`TUNE` shared
+  by GCCA/GCCA-2, `GCCA`, `GCCA-2`, and `CVREC`). Uses 8-byte ASCII tags,
+  schema versioning, IEEE CRC32 integrity checks, unchanged-write skipping,
+  and A/B sector ping-pong for power-loss safety.
+
 ## CV/
 
 Demo code emitting a square wave on the CV out whose frequency is

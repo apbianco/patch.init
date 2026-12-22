@@ -57,3 +57,8 @@ potentiometers and CV inputs are read only right before the start of a chord
   flashes rapidly while holding, then shows the current note's bipolar trim
   brightness with half brightness = `0c` while the selected note pulses every
   `500ms`; long press again to exit).
+- **Persistent QSPI Storage**: Automatically loads and saves per-semitone
+  (`C0`–`B5`) tuning trims in the shared `[TUNE]` QSPI slot (shared with
+  `GCCA-2`, saved on exiting Tuning Mode when changed) and the
+  chromatic/natural root-scale preference in `[GCCA]`, logging slot header
+  metadata on boot.
