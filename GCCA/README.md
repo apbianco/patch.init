@@ -1,5 +1,7 @@
 # GCCA
 
+![](gcca.png)
+
 Gate Controlled Chord Arpeggiator: advances one note per Gate In 1 (`B10`)
 rising edge, outputting 1V/oct pitch CV on CV Out 1 with a 10ms trigger pulse
 on Gate Out 1 (`B5`) on every note, plus a 10ms trigger pulse on Gate Out 2
