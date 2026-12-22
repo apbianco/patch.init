@@ -1,3 +1,6 @@
+#include <cstdarg>
+#include <cstdio>
+
 #include <daisy_patch_sm.h>
 #include <daisysp.h>
 #include <daisy.h>
@@ -20,6 +23,41 @@ uint32_t GetLogDeltaMs(uint32_t now) {
   log_has_prev_ = true;
   return delta;
 }
+
+#ifdef LOG_ON
+void LogFormatted(const char *what, const char *format, ...) {
+  // Fit within libDaisy's LOGGER_BUFFER (128 bytes) leaving room for "\r\n"
+  // and NUL so overflowing lines end cleanly with "...\r\n" instead of "$$".
+  constexpr size_t kMaxLogLineLen = LOGGER_BUFFER - 3;
+  char msg[kMaxLogLineLen + 1];
+  uint32_t now = System::GetNow();
+  uint32_t delta = GetLogDeltaMs(now);
+  int prefix_len = snprintf(msg, sizeof(msg), "%s[%07lu+%04lu] ",
+                            what,
+                            static_cast<unsigned long>(now),
+                            static_cast<unsigned long>(delta));
+  size_t pos = (prefix_len > 0) ? static_cast<size_t>(prefix_len) : 0;
+  bool truncated = false;
+  if (pos < kMaxLogLineLen) {
+    va_list args;
+    va_start(args, format);
+    int body_len = vsnprintf(msg + pos, sizeof(msg) - pos, format, args);
+    va_end(args);
+    if (body_len < 0 || static_cast<size_t>(body_len) >= sizeof(msg) - pos) {
+      truncated = true;
+    }
+  } else {
+    truncated = true;
+  }
+  if (truncated && kMaxLogLineLen >= 3) {
+    msg[kMaxLogLineLen - 3] = '.';
+    msg[kMaxLogLineLen - 2] = '.';
+    msg[kMaxLogLineLen - 1] = '.';
+    msg[kMaxLogLineLen] = '\0';
+  }
+  hw_.PrintLine("%s", msg);
+}
+#endif
 
 void InitHardware(bool debug) {
   hw_.Init();

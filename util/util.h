@@ -58,16 +58,11 @@ char *f2a(float f, char buffer[128]);
 // Right now, this can't be moved into the C++ file, the template
 // instanciation won't work.
 #ifdef LOG_ON
+void LogFormatted(const char *what, const char *format, ...);
+
 template <typename... VA>
 static void LOG_(const char *format, const char *what, VA... va) {
-  char new_format[256];
-  uint32_t now = System::GetNow();
-  uint32_t delta = GetLogDeltaMs(now);
-  snprintf(new_format, sizeof(new_format), "%s[%07lu+%04lu] %s", what,
-           static_cast<unsigned long>(now),
-           static_cast<unsigned long>(delta),
-           format);
-  GetHardware()->PrintLine(new_format, va...);
+  LogFormatted(what, format, va...);
 }
 #else
 template <typename... VA>
