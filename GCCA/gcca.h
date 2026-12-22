@@ -64,6 +64,7 @@
 #include "knobs.h"
 #include "led.h"
 #include "pad_synth.h"
+#include "storage.h"
 #include "toggle_switch.h"
 #include "transcaler.h"
 #include "util.h"
@@ -90,6 +91,16 @@ constexpr int    kMaxOctave             = 5;
 constexpr int    kNumSemitonesPerOctave = 12;
 constexpr size_t kNumTuneNotes          =
     static_cast<size_t>((kMaxOctave - kMinOctave + 1) * kNumSemitonesPerOctave);
+static_assert(kNumTuneNotes == nvram::kSharedTuneNoteCount,
+              "kNumTuneNotes must match nvram::kSharedTuneNoteCount");
+
+constexpr uint16_t kGccaSettingsVersion = 1;
+
+// GCCA-specific persistent settings stored in nvram::kSlotGcca ("GCCA").
+struct GccaSettings {
+  uint8_t root_scale; // 0 = CHROMATIC, 1 = NATURAL
+  uint8_t reserved[3];
+};
 
 constexpr const char *kNoteNames[kNumSemitonesPerOctave] = {
   "C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B"
@@ -444,6 +455,8 @@ class GCCA {
     cv3_volts_(0.0f),
     cv4_volts_(0.0f),
     semitone_tune_v_{},
+    tune_storage_(nvram::kSlotTune, nvram::kTuneTableVersion),
+    settings_storage_(nvram::kSlotGcca, kGccaSettingsVersion),
     chord_tune_knob_(CreateKnob1()),
     cv_in1_(CreateCVIn1()),
     octave_knob_(CreateKnob2()),
@@ -476,9 +489,7 @@ class GCCA {
     chord_gate_out_.Init();
     toggle_.Init();
 
-    for (size_t i = 0; i < kNumTuneNotes; ++i) {
-      semitone_tune_v_[i] = 0.0f;
-    }
+    LoadPersistentState();
     tuning_mode_ = false;
     chord_bank_ = toggle_.IsDown() ? ChordBank::J6 : ChordBank::BUILTIN;
     ReadKnobs(/* force_update= */true);
@@ -575,6 +586,7 @@ class GCCA {
       state->AdvanceTo(State::GATE_CONTROLLED);
     }
     LOG_INFO("Exited TUNING mode");
+    SaveTuningTable();
     PrintTuningTable();
   }
 
@@ -619,6 +631,7 @@ class GCCA {
     LOG_INFO("Root scale -> %s (%u notes, applies at next chord)",
              is_chromatic ? "CHROMATIC" : "NATURAL",
              static_cast<unsigned int>(note_count));
+    SaveSettings();
   }
 
   // Handle a short push-button press: resets the active note's trim in TUNING
@@ -1295,6 +1308,80 @@ class GCCA {
     }
   }
 
+  // Load shared [TUNE] table and GCCA-specific [GCCA] settings from QSPI flash.
+  void LoadPersistentState() {
+    nvram::TuneTableData tune_defaults = {};
+    nvram::TuneTableData loaded_tune = {};
+    tune_storage_.Load(&loaded_tune, tune_defaults);
+    for (size_t i = 0; i < kNumTuneNotes; ++i) {
+      float v = loaded_tune.semitone_tune_v[i];
+      if (!std::isfinite(v)) {
+        v = 0.0f;
+      }
+      semitone_tune_v_[i] = Clamp(v, -kTuneMaxVolts, kTuneMaxVolts);
+    }
+    tune_storage_.LogStatus("GCCA");
+    if (tune_storage_.IsLoaded()) {
+      PrintTuningTable();
+    }
+
+    GccaSettings settings_defaults = {
+      static_cast<uint8_t>(RootScale::CHROMATIC), { 0, 0, 0 }
+    };
+    GccaSettings loaded_settings = settings_defaults;
+    settings_storage_.Load(&loaded_settings, settings_defaults);
+    root_scale_ = (loaded_settings.root_scale ==
+                   static_cast<uint8_t>(RootScale::NATURAL))
+                    ? RootScale::NATURAL
+                    : RootScale::CHROMATIC;
+    settings_storage_.LogStatus("GCCA");
+  }
+
+  void SaveTuningTable() {
+    nvram::TuneTableData payload = {};
+    for (size_t i = 0; i < kNumTuneNotes; ++i) {
+      payload.semitone_tune_v[i] = semitone_tune_v_[i];
+    }
+    nvram::SaveStatus status = tune_storage_.Save(payload);
+    if (status == nvram::SaveStatus::SAVED) {
+      const nvram::RecordHeader &hdr = tune_storage_.GetHeader();
+      LOG_INFO("GCCA: saved storage [%s] v%u seq=%lu bank=%c @0x%06lX (%uB, crc=0x%08lX)",
+               hdr.GetTag(),
+               static_cast<unsigned int>(hdr.GetVersion()),
+               static_cast<unsigned long>(hdr.GetSequence()),
+               tune_storage_.GetActiveBankChar(),
+               static_cast<unsigned long>(tune_storage_.GetActiveOffset()),
+               static_cast<unsigned int>(hdr.GetPayloadSize()),
+               static_cast<unsigned long>(hdr.GetCrc32()));
+    } else if (status == nvram::SaveStatus::UNCHANGED) {
+      LOG_INFO("GCCA: storage [%s] unchanged", tune_storage_.GetSlotConfig().tag);
+    } else {
+      LOG_ERROR("GCCA: failed to save storage [%s]",
+                tune_storage_.GetSlotConfig().tag);
+    }
+  }
+
+  void SaveSettings() {
+    GccaSettings payload = {
+      static_cast<uint8_t>(root_scale_), { 0, 0, 0 }
+    };
+    nvram::SaveStatus status = settings_storage_.Save(payload);
+    if (status == nvram::SaveStatus::SAVED) {
+      const nvram::RecordHeader &hdr = settings_storage_.GetHeader();
+      LOG_INFO("GCCA: saved storage [%s] v%u seq=%lu bank=%c @0x%06lX (%uB, crc=0x%08lX)",
+               hdr.GetTag(),
+               static_cast<unsigned int>(hdr.GetVersion()),
+               static_cast<unsigned long>(hdr.GetSequence()),
+               settings_storage_.GetActiveBankChar(),
+               static_cast<unsigned long>(settings_storage_.GetActiveOffset()),
+               static_cast<unsigned int>(hdr.GetPayloadSize()),
+               static_cast<unsigned long>(hdr.GetCrc32()));
+    } else if (status == nvram::SaveStatus::ERROR) {
+      LOG_ERROR("GCCA: failed to save storage [%s]",
+                settings_storage_.GetSlotConfig().tag);
+    }
+  }
+
   const uint32_t loop_interval_ms_;
   const uint32_t trig_length_ms_;
 
@@ -1319,6 +1406,8 @@ class GCCA {
   float cv3_volts_;
   float cv4_volts_;
   float semitone_tune_v_[kNumTuneNotes];
+  nvram::StorageSlot<nvram::TuneTableData> tune_storage_;
+  nvram::StorageSlot<GccaSettings> settings_storage_;
 
   Knob chord_tune_knob_;
   CVIn cv_in1_;
