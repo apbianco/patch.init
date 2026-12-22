@@ -239,14 +239,16 @@ inline uint32_t ComputeRecordCrc32(const RecordHeader &header,
   return ~crc;
 }
 
-// Non-template storage engine shared across all StorageSlot<T> instances to
-// avoid duplicating QSPI/CRC logic in Flash for each payload type.
+// Non-template storage engine shared across all StorageSlot<T> and
+// VariableStorageSlot instances to avoid duplicating QSPI/CRC logic in Flash.
 class StorageSlotBase {
  public:
-  StorageSlotBase(const SlotConfig &slot, uint16_t version, size_t payload_size)
+  StorageSlotBase(const SlotConfig &slot, uint16_t version,
+                  size_t payload_size, bool variable_length = false)
     : slot_(slot),
       version_(version),
       payload_size_(payload_size),
+      variable_length_(variable_length),
       header_(slot.tag, version, static_cast<uint16_t>(payload_size), 0, 0),
       load_status_(LoadStatus::NOT_LOADED),
       active_bank_(-1) {}
@@ -255,6 +257,7 @@ class StorageSlotBase {
   const RecordHeader &GetHeader() const { return header_; }
   LoadStatus          GetLoadStatus() const { return load_status_; }
   bool                IsLoaded() const { return load_status_ == LoadStatus::LOADED; }
+  size_t              GetMaxPayloadBytes() const { return payload_size_; }
 
   uint32_t GetActiveOffset() const {
     return (active_bank_ >= 0) ? slot_.BankOffset(active_bank_) : slot_.offset;
@@ -301,7 +304,8 @@ class StorageSlotBase {
   }
 
  protected:
-  LoadStatus LoadRaw(void *out_payload, const void *default_payload) {
+  LoadStatus LoadRaw(void *out_payload, const void *default_payload,
+                     size_t *out_bytes = nullptr) {
     QSPIHandle &qspi = GetHardware()->qspi;
     int num_banks = slot_.ab_redundant ? 2 : 1;
 
@@ -309,7 +313,8 @@ class StorageSlotBase {
     RecordHeader best_header;
     LoadStatus fallback_status = LoadStatus::EMPTY;
     RecordHeader fallback_header(slot_.tag, version_,
-                                 static_cast<uint16_t>(payload_size_), 0, 0);
+                                 variable_length_ ? 0U : static_cast<uint16_t>(payload_size_),
+                                 0, 0);
 
     for (int bank = 0; bank < num_banks; ++bank) {
       uint32_t offset = slot_.BankOffset(bank);
@@ -331,32 +336,47 @@ class StorageSlotBase {
 
     if (best_bank >= 0) {
       uint32_t offset = slot_.BankOffset(best_bank);
-      const uint8_t *flash_bytes = ReadMappedBytes(qspi, offset, TotalRecordBytes());
-      std::memcpy(out_payload, flash_bytes + sizeof(RecordHeader), payload_size_);
+      size_t rec_payload_size = best_header.GetPayloadSize();
+      const uint8_t *flash_bytes =
+          ReadMappedBytes(qspi, offset, sizeof(RecordHeader) + rec_payload_size);
+      std::memcpy(out_payload, flash_bytes + sizeof(RecordHeader), rec_payload_size);
+      if (out_bytes != nullptr) {
+        *out_bytes = rec_payload_size;
+      }
       header_ = best_header;
       active_bank_ = best_bank;
       load_status_ = LoadStatus::LOADED;
       return load_status_;
     }
 
-    std::memcpy(out_payload, default_payload, payload_size_);
+    if (default_payload != nullptr) {
+      std::memcpy(out_payload, default_payload, payload_size_);
+    }
+    if (out_bytes != nullptr) {
+      *out_bytes = 0;
+    }
     header_ = fallback_header;
     active_bank_ = -1;
     load_status_ = fallback_status;
     return load_status_;
   }
 
-  SaveStatus SaveRaw(const void *payload) {
+  SaveStatus SaveRaw(const void *payload, size_t actual_size) {
+    if (actual_size == 0 || actual_size > payload_size_ ||
+        sizeof(RecordHeader) + actual_size > slot_.sector_bytes) {
+      return SaveStatus::ERROR;
+    }
+
     QSPIHandle &qspi = GetHardware()->qspi;
     const uint8_t *payload_bytes = reinterpret_cast<const uint8_t *>(payload);
-    size_t total_bytes = TotalRecordBytes();
+    size_t total_bytes = sizeof(RecordHeader) + actual_size;
 
     // Skip erase/write if the currently active flash copy already matches.
-    if (active_bank_ >= 0) {
+    if (active_bank_ >= 0 && header_.GetPayloadSize() == actual_size) {
       uint32_t cur_offset = slot_.BankOffset(active_bank_);
       const uint8_t *cur_flash = ReadMappedBytes(qspi, cur_offset, total_bytes);
       if (std::memcmp(cur_flash + sizeof(RecordHeader),
-                      payload_bytes, payload_size_) == 0) {
+                      payload_bytes, actual_size) == 0) {
         return SaveStatus::UNCHANGED;
       }
     }
@@ -370,8 +390,8 @@ class StorageSlotBase {
     }
 
     RecordHeader new_header(slot_.tag, version_,
-                            static_cast<uint16_t>(payload_size_), next_seq, 0);
-    new_header.crc32 = ComputeRecordCrc32(new_header, payload_bytes, payload_size_);
+                            static_cast<uint16_t>(actual_size), next_seq, 0);
+    new_header.crc32 = ComputeRecordCrc32(new_header, payload_bytes, actual_size);
 
     if (qspi.Erase(target_offset, target_offset + static_cast<uint32_t>(total_bytes)) !=
         QSPIHandle::Result::OK) {
@@ -381,7 +401,7 @@ class StorageSlotBase {
     // Commit payload first and header last (header bytes stay 0xFF until the
     // payload is fully written, avoiding half-written records on power loss).
     if (qspi.Write(target_offset + static_cast<uint32_t>(sizeof(RecordHeader)),
-                   static_cast<uint32_t>(payload_size_),
+                   static_cast<uint32_t>(actual_size),
                    const_cast<uint8_t *>(payload_bytes)) != QSPIHandle::Result::OK) {
       return SaveStatus::ERROR;
     }
@@ -396,6 +416,7 @@ class StorageSlotBase {
     RecordHeader verify_hdr;
     if (InspectBank(qspi, target_offset, &verify_hdr) != LoadStatus::LOADED ||
         verify_hdr.GetSequence() != new_header.GetSequence() ||
+        verify_hdr.GetPayloadSize() != new_header.GetPayloadSize() ||
         verify_hdr.GetCrc32() != new_header.GetCrc32()) {
       return SaveStatus::ERROR;
     }
@@ -407,10 +428,6 @@ class StorageSlotBase {
   }
 
  private:
-  size_t TotalRecordBytes() const {
-    return sizeof(RecordHeader) + payload_size_;
-  }
-
   static const uint8_t *ReadMappedBytes(QSPIHandle &qspi,
                                         uint32_t offset,
                                         size_t len) {
@@ -424,8 +441,8 @@ class StorageSlotBase {
   LoadStatus InspectBank(QSPIHandle &qspi,
                          uint32_t offset,
                          RecordHeader *out_hdr) const {
-    const uint8_t *bytes = ReadMappedBytes(qspi, offset, TotalRecordBytes());
-    std::memcpy(out_hdr, bytes, sizeof(RecordHeader));
+    const uint8_t *hdr_bytes = ReadMappedBytes(qspi, offset, sizeof(RecordHeader));
+    std::memcpy(out_hdr, hdr_bytes, sizeof(RecordHeader));
 
     if (out_hdr->IsErased()) {
       return LoadStatus::EMPTY;
@@ -436,12 +453,21 @@ class StorageSlotBase {
     if (out_hdr->GetVersion() != version_) {
       return LoadStatus::VERSION_MISMATCH;
     }
-    if (out_hdr->GetPayloadSize() != static_cast<uint16_t>(payload_size_)) {
+    size_t rec_payload_size = out_hdr->GetPayloadSize();
+    if (variable_length_) {
+      if (rec_payload_size == 0 ||
+          rec_payload_size > payload_size_ ||
+          sizeof(RecordHeader) + rec_payload_size > slot_.sector_bytes) {
+        return LoadStatus::CORRUPT;
+      }
+    } else if (rec_payload_size != payload_size_) {
       return LoadStatus::CORRUPT;
     }
+    const uint8_t *bytes =
+        ReadMappedBytes(qspi, offset, sizeof(RecordHeader) + rec_payload_size);
     uint32_t expected_crc = ComputeRecordCrc32(*out_hdr,
                                                bytes + sizeof(RecordHeader),
-                                               payload_size_);
+                                               rec_payload_size);
     if (expected_crc != out_hdr->GetCrc32()) {
       return LoadStatus::CORRUPT;
     }
@@ -451,12 +477,13 @@ class StorageSlotBase {
   SlotConfig   slot_;
   uint16_t     version_;
   size_t       payload_size_;
+  bool         variable_length_;
   RecordHeader header_;
   LoadStatus   load_status_;
   int          active_bank_;
 };
 
-// Typed persistent storage handle for a single partition slot.
+// Typed persistent storage handle for a fixed-size struct T.
 template <typename T>
 class StorageSlot : public StorageSlotBase {
   static_assert(std::is_trivially_copyable<T>::value,
@@ -466,7 +493,7 @@ class StorageSlot : public StorageSlotBase {
 
  public:
   StorageSlot(const SlotConfig &slot, uint16_t version)
-    : StorageSlotBase(slot, version, sizeof(T)) {}
+    : StorageSlotBase(slot, version, sizeof(T), /* variable_length= */false) {}
 
   LoadStatus Load(T *out, const T &defaults) {
     if (sizeof(RecordHeader) + sizeof(T) > GetSlotConfig().sector_bytes) {
@@ -480,7 +507,37 @@ class StorageSlot : public StorageSlotBase {
     if (sizeof(RecordHeader) + sizeof(T) > GetSlotConfig().sector_bytes) {
       return SaveStatus::ERROR;
     }
-    return SaveRaw(&data);
+    return SaveRaw(&data, sizeof(T));
+  }
+};
+
+// Persistent storage handle for variable-length payloads (such as recorded
+// sample buffers) up to max_payload_bytes within a single slot copy.
+class VariableStorageSlot : public StorageSlotBase {
+ public:
+  VariableStorageSlot(const SlotConfig &slot, uint16_t version,
+                      size_t max_payload_bytes)
+    : StorageSlotBase(slot, version, max_payload_bytes,
+                      /* variable_length= */true) {}
+
+  LoadStatus Load(void *out_buf, size_t buf_capacity, size_t *out_bytes) {
+    if (out_bytes != nullptr) {
+      *out_bytes = 0;
+    }
+    if (out_buf == nullptr || buf_capacity < GetMaxPayloadBytes() ||
+        sizeof(RecordHeader) + GetMaxPayloadBytes() > GetSlotConfig().sector_bytes) {
+      return LoadStatus::CORRUPT;
+    }
+    return LoadRaw(out_buf, nullptr, out_bytes);
+  }
+
+  SaveStatus Save(const void *data, size_t size_bytes) {
+    if (data == nullptr || size_bytes == 0 ||
+        size_bytes > GetMaxPayloadBytes() ||
+        sizeof(RecordHeader) + size_bytes > GetSlotConfig().sector_bytes) {
+      return SaveStatus::ERROR;
+    }
+    return SaveRaw(data, size_bytes);
   }
 };
 
