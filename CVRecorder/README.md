@@ -1,5 +1,7 @@
 # CVRecorder
 
+![](cvrecorder.png)
+
 My first patch.Init() application: a control voltage recorder. Record
 a CV using knob #1 and then replay it, adjusting its amplitude with
 knob #2 and speed/direction of the replay with knob #4.
@@ -41,8 +43,6 @@ prints its current state and state transitions.)
   - In between: smooth linear blend (`(1.0f - knob) * cv_norm + knob`).
   When no CV signal is present (unpatched or below noise threshold),
   Knob #2 operates normally as manual gain control.
-
-![](cvrecorder.png)
 
 Left TODO:
 
