@@ -97,6 +97,7 @@ int main(void) {
     case State::StateValue::RECORDING:
       if (button.GetStateIfChanged(&button_state)) {
 	global_state.AdvanceTo(State::StateValue::PLAYBACK);
+	global_cvrecorder.SaveRecording();
 	global_cvrecorder.Print();
 	led.Off();
       }

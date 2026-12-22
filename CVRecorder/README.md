@@ -44,6 +44,12 @@ prints its current state and state transitions.)
   When no CV signal is present (unpatched or below noise threshold),
   Knob #2 operates normally as manual gain control.
 
+  **Persistent QSPI Storage**:
+  When you stop recording, the captured CV sequence (up to `16,374`
+  16-bit samples, ~16.4 seconds at 1 kHz) is automatically saved to the
+  dedicated `[CVREC]` QSPI A/B storage slot (`0x016000`, 32 KB per copy)
+  and restored on boot with header/CRC verification.
+
 Left TODO:
 
 - Use CV 2..4 to supplement scrub and speed knobs

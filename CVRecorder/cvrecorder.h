@@ -5,6 +5,7 @@
 #include "gate.h"
 #include "knobs.h"
 #include "led.h"
+#include "storage.h"
 #include "toggle_switch.h"
 #include "transcaler.h"
 #include "util.h"
@@ -73,6 +74,18 @@ private:
 // be owned by an instance of the CVRecorder class.
 float DSY_SDRAM_BSS *cv_samples_ = nullptr;
 
+// QSPI persistence format for CVRecorder: normalized [0.0, 1.0] samples packed
+// as 16-bit unsigned integers inside nvram::kSlotCvRecorder (32 KB per A/B copy).
+constexpr uint16_t kCvRecorderStorageVersion = 1;
+constexpr size_t   kCvRecorderMaxStoredSamples =
+    (nvram::kSlotCvRecorder.sector_bytes - sizeof(nvram::RecordHeader)) /
+    sizeof(uint16_t);
+constexpr size_t   kCvRecorderMaxPayloadBytes =
+    kCvRecorderMaxStoredSamples * sizeof(uint16_t);
+
+// Staging buffer in SDRAM used when packing/unpacking QSPI recordings.
+uint16_t DSY_SDRAM_BSS cv_storage_buf_[kCvRecorderMaxStoredSamples];
+
 // A class to manage recording and playing back sampled CV input on
 // the CV output. Recording/playing samples back is managed via a
 // circular buffer that can be played forward/backward at various
@@ -94,7 +107,9 @@ class CVRecorder {
     cv_in1_(CreateCVIn1()),
     speed_backward_(Transcaler(0.0f, 0.5f, -9.0f, -1.0f)),
     speed_forward_(Transcaler(0.5f, 1.0f, 1.0f, 9.0f)),
-    cv_out_(CVOut(Transcaler(0.0f, 1.0f, 0.0f, 5.0f))) {}
+    cv_out_(CVOut(Transcaler(0.0f, 1.0f, 0.0f, 5.0f))),
+    storage_(nvram::kSlotCvRecorder, kCvRecorderStorageVersion,
+             kCvRecorderMaxPayloadBytes) {}
 
   // Prepare the instance to start capturing samples again.
   void Reset() {
@@ -126,7 +141,75 @@ class CVRecorder {
       return false;
     }
     Reset();
+    LoadRecording();
     return true;
+  }
+
+  // Load any previously saved CV loop from the [CVREC] QSPI storage slot.
+  void LoadRecording() {
+    size_t loaded_bytes = 0;
+    storage_.Load(cv_storage_buf_, sizeof(cv_storage_buf_), &loaded_bytes);
+    storage_.LogStatus("CVRecorder");
+    if (!storage_.IsLoaded() ||
+        loaded_bytes < sizeof(uint16_t) ||
+        (loaded_bytes % sizeof(uint16_t)) != 0) {
+      return;
+    }
+    size_t count = loaded_bytes / sizeof(uint16_t);
+    if (count > static_cast<size_t>(buffer_size_)) {
+      count = static_cast<size_t>(buffer_size_);
+    }
+    for (size_t i = 0; i < count; ++i) {
+      cv_samples_[i] = static_cast<float>(cv_storage_buf_[i]) / 65535.0f;
+    }
+    recorded_length_ = static_cast<int32_t>(count);
+    record_index_ = recorded_length_ % buffer_size_;
+    play_index_ = 0;
+    LOG_INFO("CVRecorder: restored %u samples from [%s]",
+             static_cast<unsigned int>(count),
+             storage_.GetHeader().GetTag());
+  }
+
+  // Quantize and save the current CV recording to the [CVREC] QSPI slot.
+  void SaveRecording() {
+    if (cv_samples_ == nullptr || recorded_length_ <= 0) {
+      return;
+    }
+    size_t count = static_cast<size_t>(recorded_length_);
+    if (count > kCvRecorderMaxStoredSamples) {
+      LOG_WARN("CVRecorder: clamping saved recording from %u to %u samples",
+               static_cast<unsigned int>(count),
+               static_cast<unsigned int>(kCvRecorderMaxStoredSamples));
+      count = kCvRecorderMaxStoredSamples;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      float v = cv_samples_[i];
+      if (v < 0.0f) {
+        v = 0.0f;
+      } else if (v > 1.0f) {
+        v = 1.0f;
+      }
+      cv_storage_buf_[i] = static_cast<uint16_t>(v * 65535.0f + 0.5f);
+    }
+    nvram::SaveStatus status =
+        storage_.Save(cv_storage_buf_, count * sizeof(uint16_t));
+    if (status == nvram::SaveStatus::SAVED) {
+      const nvram::RecordHeader &hdr = storage_.GetHeader();
+      LOG_INFO("CVRecorder: saved storage [%s] v%u seq=%lu bank=%c @0x%06lX (%uB, crc=0x%08lX)",
+               hdr.GetTag(),
+               static_cast<unsigned int>(hdr.GetVersion()),
+               static_cast<unsigned long>(hdr.GetSequence()),
+               storage_.GetActiveBankChar(),
+               static_cast<unsigned long>(storage_.GetActiveOffset()),
+               static_cast<unsigned int>(hdr.GetPayloadSize()),
+               static_cast<unsigned long>(hdr.GetCrc32()));
+    } else if (status == nvram::SaveStatus::UNCHANGED) {
+      LOG_INFO("CVRecorder: storage [%s] unchanged",
+               storage_.GetSlotConfig().tag);
+    } else {
+      LOG_ERROR("CVRecorder: failed to save storage [%s]",
+                storage_.GetSlotConfig().tag);
+    }
   }
 
   void SetDebug() {
@@ -400,6 +483,7 @@ class CVRecorder {
   InGate trigger_;               // When triggered, force play from start.
   OutGate gate_out_;		 // Emits a signal on sequence start (replay)
   ToggleSwitch toggle_;		 // Up: replay on trigger. Down: loop.
+  nvram::VariableStorageSlot storage_; // Persistent QSPI [CVREC] slot
 
   bool debug_;			 // Set components in debug mode
 };
