@@ -20,9 +20,6 @@ constexpr size_t kJ6KeysPerSet = 12;
 constexpr int8_t kJ6NoNote     = -128;
 
 struct J6Chord {
-#ifdef LOG_ON
-  const char *name;
-#endif
   int8_t notes[kJ6MaxNotes];
 };
 
@@ -32,11 +29,7 @@ struct J6ChordSet {
   J6Chord chords[kJ6KeysPerSet];
 };
 
-#ifdef LOG_ON
-#define GCCA_J6_CHORD(sym, n0, n1, n2, n3) { sym, { n0, n1, n2, n3 } }
-#else
 #define GCCA_J6_CHORD(sym, n0, n1, n2, n3) { { n0, n1, n2, n3 } }
-#endif
 
 constexpr J6ChordSet kJ6ChordTable[] = {
   // #3 Jazz

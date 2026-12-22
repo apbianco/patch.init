@@ -114,7 +114,9 @@ on Gate Out 1 (`B5`) on every note, plus a 10ms trigger pulse on Gate Out 2
 (`B6`) and a faceplate LED flash at the start of each chord. Supports two chord
 banks selected by the onboard Toggle Switch (`B8`): the built-in 24-chord
 C-rooted table (UP, up to 5 notes) and the Roland J-6 alternate table of 24
-Jazz, EDM, and Modern chord sets (DOWN, up to 4 notes).
+Jazz, EDM, and Modern chord sets (DOWN, up to 4 notes). In normal mode,
+potentiometers and CV inputs are read only right before the start of a chord
+(`step 0`), so mid-chord adjustments never disrupt an active arpeggio.
 
 - **Knob 1 (`CV_1`) & CV In 1 (`CV_5`)**:
   - **Normal mode**: Selects the active chord (built-in bank, 24 chords) or
@@ -144,11 +146,16 @@ Jazz, EDM, and Modern chord sets (DOWN, up to 4 notes).
   Down = 24-set J-6 chord table (up to 4 notes).
 - **Gate In 1 (`B10`)**: External clock/trigger input; each rising edge
   advances to the next note in the chord.
-- **Gate In 2 (`B9`)**: Rising-edge pulse triggers the same action as a short
-  push-button press (toggles 12 chromatic / 7 natural keys in normal mode, or
-  resets the active note's trim in Tuning Mode).
-- **Gate Out 2 (`B6`) & Faceplate LED**: Emits a 10ms pulse on Gate Out 2 and
-  flashes the LED once at the start of each chord in normal mode.
+- **Gate In 2 (`B9`) & Audio Out L/R (`OUT_L`, `OUT_R`)**: Rising-edge pulse on
+  Gate In 2 triggers the built-in **5-voice stereo DaisySP `OscillatorBank`
+  string-machine pad** (detuned 7-stop divide-down saw/square banks, stereo
+  low-pass SVFs with shimmer LFO, 3.2s attack, 8.0s decay) playing
+  all active notes of the current chord on `OUT_L` and `OUT_R` (stays silent
+  unless triggered by `B9`, and fades out when muted or in Tuning Mode).
+- **Gate Out 2 (`B6`) & Faceplate LED**: Emits a 10ms trigger pulse on Gate Out
+  2 and flashes the LED once at the start of each chord (`step 0`) in normal
+  mode (patch `B6 → B9` to trigger the stereo string pad automatically on every
+  chord start).
 - **Push Button**: Always starts running on power-up. **Short press** in normal
   mode toggles Knob 4 between 12 chromatic keys (**2 flashes**) and 7 natural
   keys (**1 flash**); in **Tuning Mode**, a short press resets the current
